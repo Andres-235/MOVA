@@ -23,11 +23,16 @@ from ui.theme.layout import COLORS, format_rom_title
 
 
 def format_playtime(total_seconds: float) -> str:
-    """Formatea tiempo total jugado en horas y minutos (`0 min`, `24 min`, `1 h 15 min`)."""
-    secs = max(0, int(round(float(total_seconds or 0.0))))
+    """Formatea tiempo total jugado (`0 min`, `42 s`, `< 1 min`, `24 min`, `1 h 15 min`)."""
+    raw = max(0.0, float(total_seconds or 0.0))
+    if raw <= 0.0:
+        return "0 min"
+    secs = int(round(raw))
+    if secs <= 0:
+        return "< 1 min"
+    if secs < 60:
+        return f"{secs} s"
     total_mins = secs // 60
-    if total_mins == 0 and secs > 0:
-        return "1 min"
     hours, mins = divmod(total_mins, 60)
     if hours > 0:
         return f"{hours} h {mins} min" if mins > 0 else f"{hours} h"
@@ -186,7 +191,13 @@ class StatsView(QWidget):
         self._update_top_gesture_kpi()
 
     def _extract_seconds_from_info(self, info: dict) -> float:
-        for key in ("play_time_seconds", "total_seconds", "duration_seconds", "play_time_s"):
+        for key in (
+            "duration_s",
+            "play_time_seconds",
+            "total_seconds",
+            "duration_seconds",
+            "play_time_s",
+        ):
             val = info.get(key)
             if isinstance(val, (int, float)) and val > 0:
                 return float(val)
@@ -207,13 +218,14 @@ class StatsView(QWidget):
             gmap = info.get("gesture_counts") or info.get("button_counts")
             if isinstance(gmap, dict):
                 for k, v in gmap.items():
-                    if isinstance(v, (int, float)) and v > 0:
-                        counts[str(k)] = counts.get(str(k), 0) + int(v)
+                    clean_k = str(k or "").strip()
+                    if clean_k and isinstance(v, (int, float)) and v > 0:
+                        counts[clean_k] = counts.get(clean_k, 0) + int(v)
             top = info.get("most_used_gesture") or info.get("top_gesture")
             if isinstance(top, str) and top.strip():
                 counts[top.strip()] = counts.get(top.strip(), 0) + 1
 
-        # Revisar también conteo a nivel de perfil en ScoreStore si existe
+        # Revisar también conteo a nivel de perfil o historial en ScoreStore como respaldo
         try:
             raw = self.score_store._load_raw()
             prof_raw = raw.get("profiles", {}).get(self._account_id, {})
@@ -221,8 +233,24 @@ class StatsView(QWidget):
                 gmap = prof_raw.get("gesture_counts") or prof_raw.get("button_counts")
                 if isinstance(gmap, dict):
                     for k, v in gmap.items():
-                        if isinstance(v, (int, float)) and v > 0:
-                            counts[str(k)] = counts.get(str(k), 0) + int(v)
+                        clean_k = str(k or "").strip()
+                        if clean_k and isinstance(v, (int, float)) and v > 0:
+                            counts[clean_k] = counts.get(clean_k, 0) + int(v)
+            if not counts:
+                hist = raw.get("history") or raw.get("sessions") or []
+                if isinstance(hist, list):
+                    for item in hist:
+                        if not isinstance(item, dict):
+                            continue
+                        prof = str(item.get("profile_name") or item.get("profile") or "default")
+                        if prof != self._account_id:
+                            continue
+                        gmap = item.get("gesture_counts")
+                        if isinstance(gmap, dict):
+                            for k, v in gmap.items():
+                                clean_k = str(k or "").strip()
+                                if clean_k and isinstance(v, (int, float)) and v > 0:
+                                    counts[clean_k] = counts.get(clean_k, 0) + int(v)
         except Exception:
             pass
 
@@ -235,38 +263,70 @@ class StatsView(QWidget):
         src = summary if summary is not None else self.score_store.get_summary(self._account_id)
         self.lbl_kpi_top_gesture.setText(self._resolve_top_gesture(src))
 
-    def _friendly_title(self, key: str) -> str:
+    @staticmethod
+    def _normalize_game_key(raw_key: str) -> tuple[str, str]:
+        """Normaliza claves de minijuegos y ROMs (`sheepitup_ntsc`, `rom:sheepitup_ntsc`,
+        `retroarch_nes_sheepitup_ntsc`) para consolidarlas en una sola fila limpia."""
+        key = str(raw_key or "").strip()
+        if not key:
+            return "", ""
+        if "::" in key:
+            _, key = key.split("::", 1)
+            key = key.strip()
+        low = key.lower()
         for d in MINIGAME_CATALOG:
-            if d.score_key == key or d.id == key:
-                return d.title
-        if key.startswith("retroarch_"):
+            if d.score_key.lower() == low or d.id.lower() == low:
+                return d.id, d.title
+        if low.startswith("retroarch_"):
             parts = key.split("_", 2)
-            if len(parts) == 3:
-                return f"{format_rom_title(parts[2])} ({parts[1].upper()})"
-        if key.startswith("rom:"):
-            return format_rom_title(key[4:])
-        return key
+            if len(parts) == 3 and parts[2].strip():
+                stem = parts[2].strip()
+                return f"rom:{stem.lower()}", format_rom_title(stem)
+        if low.startswith("rom:"):
+            stem = key[4:].strip()
+            return f"rom:{stem.lower()}", format_rom_title(stem)
+        return f"rom:{low}", format_rom_title(key)
+
+    def _friendly_title(self, key: str) -> str:
+        _, title = self._normalize_game_key(key)
+        return title or key
 
     def refresh(self) -> None:
         self.lbl_disabled_notice.setVisible(not self._stats_enabled)
 
         summary = self.score_store.get_summary(self._account_id)
         merged: dict[str, dict[str, float]] = {}
+        display_titles: dict[str, str] = {}
         for gkey, info in summary.items():
             if not isinstance(info, dict):
                 continue
-            merged[gkey] = {
-                "best_score": float(int(info.get("best_score", 0))),
-                "sessions_gestos": float(int(info.get("sessions_gestos", 0))),
-                "sessions_sin_gestos": float(int(info.get("sessions_sin_gestos", 0))),
-                "play_seconds": self._extract_seconds_from_info(info),
-            }
+            canon_key, disp_title = self._normalize_game_key(gkey)
+            if not canon_key:
+                continue
+            display_titles.setdefault(canon_key, disp_title)
+            entry = merged.setdefault(
+                canon_key,
+                {
+                    "best_score": 0.0,
+                    "sessions_gestos": 0.0,
+                    "sessions_sin_gestos": 0.0,
+                    "play_seconds": 0.0,
+                },
+            )
+            entry["best_score"] = max(entry["best_score"], float(int(info.get("best_score", 0))))
+            entry["sessions_gestos"] += float(int(info.get("sessions_gestos", 0)))
+            entry["sessions_sin_gestos"] += float(int(info.get("sessions_sin_gestos", 0)))
+            entry["play_seconds"] += self._extract_seconds_from_info(info)
 
         if self._repository is not None and self._user is not None:
             try:
                 for rec in self._repository.list_game_scores(self._user.id):
+                    canon_key, disp_title = self._normalize_game_key(rec.game_id)
+                    if not canon_key:
+                        continue
+                    display_titles.setdefault(canon_key, disp_title)
                     entry = merged.setdefault(
-                        rec.game_id,
+                        canon_key,
                         {
                             "best_score": 0.0,
                             "sessions_gestos": 0.0,
@@ -279,7 +339,8 @@ class StatsView(QWidget):
                     if rec.play_count > total_local:
                         entry["sessions_gestos"] += float(rec.play_count - total_local)
                     rec_secs = float(
-                        getattr(rec, "play_time_seconds", 0.0)
+                        getattr(rec, "duration_s", 0.0)
+                        or getattr(rec, "play_time_seconds", 0.0)
                         or getattr(rec, "total_seconds", 0.0)
                         or 0.0
                     )
@@ -348,7 +409,7 @@ class StatsView(QWidget):
             rh.setContentsMargins(4, 12, 4, 12)
             rh.setSpacing(16)
 
-            lbl_n = QLabel(self._friendly_title(gkey), row)
+            lbl_n = QLabel(display_titles.get(gkey) or self._friendly_title(gkey), row)
             lbl_n.setMinimumWidth(200)
             lbl_n.setStyleSheet(
                 f"color: {COLORS['text_primary']}; font-size: 14.5px; font-weight: 700; border: none;"

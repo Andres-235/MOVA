@@ -6,10 +6,11 @@ gestos faciales (`gestos`) de las jugadas en modo «Jugar sin gestos» (`sin_ges
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from core.paths import get_scores_path
 
@@ -54,9 +55,29 @@ class ScoreStore:
         score: int,
         mode: str = "gestos",
         profile_name: str = "default",
+        duration_s: float = 0.0,
+        gesture_counts: Optional[Mapping[str, int]] = None,
+        played_at: Optional[str] = None,
     ) -> int:
-        """Registra el puntaje y modo (`gestos` o `sin_gestos`, R15.4) y devuelve el récord."""
+        """Registra puntaje, modo, duración real (`duration_s`), gestos y `played_at` ISO."""
         normalized_mode = "sin_gestos" if mode == "sin_gestos" else "gestos"
+        clean_duration = round(max(0.0, float(duration_s or 0.0)), 2)
+        clean_gestures: dict[str, int] = {}
+        if isinstance(gesture_counts, Mapping):
+            for raw_label, raw_count in gesture_counts.items():
+                lbl = str(raw_label or "").strip()
+                try:
+                    cnt = int(raw_count or 0)
+                except (TypeError, ValueError):
+                    cnt = 0
+                if lbl and cnt > 0:
+                    clean_gestures[lbl] = clean_gestures.get(lbl, 0) + cnt
+        iso_ts = (
+            played_at.strip()
+            if isinstance(played_at, str) and played_at.strip()
+            else datetime.now().astimezone().isoformat()
+        )
+
         data = self._load_raw()
         prof = data.setdefault("profiles", {}).setdefault(profile_name, {})
         entry = prof.setdefault(
@@ -67,9 +88,100 @@ class ScoreStore:
         entry["best_score"] = best
         key_count = f"sessions_{normalized_mode}"
         entry[key_count] = int(entry.get(key_count, 0)) + 1
+
+        prev_duration = float(
+            entry.get("duration_s", entry.get("play_time_seconds", 0.0)) or 0.0
+        )
+        entry["duration_s"] = round(max(0.0, prev_duration) + clean_duration, 2)
+
+        prev_gestures_raw = entry.get("gesture_counts")
+        merged_gestures: dict[str, int] = {}
+        if isinstance(prev_gestures_raw, dict):
+            for k, v in prev_gestures_raw.items():
+                lbl = str(k or "").strip()
+                try:
+                    cnt = int(v or 0)
+                except (TypeError, ValueError):
+                    cnt = 0
+                if lbl and cnt > 0:
+                    merged_gestures[lbl] = merged_gestures.get(lbl, 0) + cnt
+        for lbl, cnt in clean_gestures.items():
+            merged_gestures[lbl] = merged_gestures.get(lbl, 0) + cnt
+        if merged_gestures:
+            entry["gesture_counts"] = merged_gestures
+        elif "gesture_counts" not in entry:
+            entry["gesture_counts"] = {}
+        entry["played_at"] = iso_ts
+
+        history = data.get("history")
+        if not isinstance(history, list):
+            history = []
+            data["history"] = history
+        history.append(
+            {
+                "profile_name": profile_name,
+                "game_key": score_key,
+                "score": int(score),
+                "mode": normalized_mode,
+                "duration_s": clean_duration,
+                "gesture_counts": clean_gestures,
+                "played_at": iso_ts,
+            }
+        )
+        if len(history) > 500:
+            del history[:-500]
+
         self._save_raw(data)
         return best
 
-    def get_summary(self, profile_name: str = "default") -> dict[str, dict[str, int]]:
+    def set_last_played(
+        self,
+        game_id: str,
+        title: str,
+        console_id: str,
+        profile_name: str = "",
+        account_id: str = "default",
+        timestamp: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Persiste el último minijuego o ROM jugado en `scores.json`."""
+        gid = str(game_id or "").strip()
+        cid = str(console_id or "prototipo").strip().lower()
+        acc = str(account_id or "default").strip() or "default"
+        iso_ts = (
+            timestamp.strip()
+            if isinstance(timestamp, str) and timestamp.strip()
+            else datetime.now().astimezone().isoformat()
+        )
+        record = {
+            "game_id": gid,
+            "title": str(title or "").strip() or gid,
+            "console_id": cid,
+            "profile_name": str(profile_name or "").strip(),
+            "timestamp": iso_ts,
+        }
+        data = self._load_raw()
+        lp_map = data.get("last_played")
+        if not isinstance(lp_map, dict):
+            lp_map = {}
+            data["last_played"] = lp_map
+        lp_map[acc] = record
+        self._save_raw(data)
+        return dict(record)
+
+    def get_last_played(self, account_id: str = "default") -> Optional[dict[str, Any]]:
+        """Devuelve el último registro `last_played` persistido para la cuenta indicada."""
+        acc = str(account_id or "default").strip() or "default"
+        data = self._load_raw()
+        lp_map = data.get("last_played")
+        if not isinstance(lp_map, dict):
+            return None
+        rec = lp_map.get(acc)
+        if isinstance(rec, dict) and rec.get("game_id"):
+            return dict(rec)
+        if lp_map.get("game_id") and acc == "default":
+            return dict(lp_map)
+        return None
+
+    def get_summary(self, profile_name: str = "default") -> dict[str, dict[str, Any]]:
         data = self._load_raw()
         return dict(data.get("profiles", {}).get(profile_name, {}))

@@ -15,7 +15,9 @@ Coordina:
 
 from __future__ import annotations
 
+from datetime import datetime
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -587,6 +589,9 @@ class MainWindow(QMainWindow):
         self._retroarch_session_title: str = ""
         self._retroarch_session_console: str = ""
         self._retroarch_session_game_id: str = ""
+        self._retroarch_session_started_mono: Optional[float] = None
+        self._retroarch_session_gesture_counts: dict[str, int] = {}
+        self._prev_session_active_buttons: set[str] = set()
         self._last_live_state: Optional[ActionState] = None
 
         self._pending_play: Optional[_PendingPlayContext] = None
@@ -861,10 +866,16 @@ class MainWindow(QMainWindow):
             prof = raw.setdefault("profiles", {}).setdefault(user.username, {})
             changed = False
             for rec in db_scores:
-                entry = prof.setdefault(
-                    rec.game_id,
-                    {"best_score": 0, "sessions_gestos": 0, "sessions_sin_gestos": 0},
-                )
+                entry = prof.get(rec.game_id)
+                if entry is None:
+                    if int(rec.high_score) <= 0:
+                        continue
+                    entry = {
+                        "best_score": 0,
+                        "sessions_gestos": 0,
+                        "sessions_sin_gestos": 0,
+                    }
+                    prof[rec.game_id] = entry
                 if rec.high_score > int(entry.get("best_score", 0)):
                     entry["best_score"] = int(rec.high_score)
                     changed = True
@@ -2141,7 +2152,15 @@ class MainWindow(QMainWindow):
 
         self._active_minigame_id = desc.id
         self._active_minigame_title = desc.title
-        self.home_view.record_recent_game("prototipo", desc.id, desc.title)
+        self._prev_session_active_buttons.clear()
+        prof_name = (
+            self._active_profile.name
+            if with_gestures and self._active_profile is not None
+            else (self.library.get_last_config_for_game("prototipo", desc.id) or "Sin gestos")
+        )
+        self.home_view.record_recent_game(
+            "prototipo", desc.id, desc.title, profile_name=prof_name
+        )
 
         hold_ms = (
             self._active_profile.hold_confirm_ms
@@ -2156,6 +2175,11 @@ class MainWindow(QMainWindow):
 
         mode = "gestos" if with_gestures else "sin_gestos"
         score_profile_key = self._active_account.account_id
+        gesture_labels = (
+            self._extract_gesture_labels(self._active_profile)
+            if with_gestures and self._active_profile is not None
+            else None
+        )
 
         host = GameHostWindow(
             game=game,
@@ -2164,6 +2188,7 @@ class MainWindow(QMainWindow):
             score_store=self.score_store,
             hold_confirm_ms=hold_ms,
             on_pause_changed=self.vision.set_game_paused,
+            gesture_labels=gesture_labels,
             parent=None,
         )
         host.game_closed.connect(self._on_game_closed)
@@ -2260,11 +2285,103 @@ class MainWindow(QMainWindow):
                 fps=obs.capture_fps,
             )
 
+    @staticmethod
+    def _extract_active_buttons_from_state(state: object) -> set[str]:
+        if state is None:
+            return set()
+        if getattr(state, "paused", False) or getattr(state, "game_paused", False):
+            return set()
+
+        def _is_valid_btn(name: object) -> bool:
+            s = str(name or "").strip()
+            return bool(s) and s.lower() not in ("none", "neutro", "neutral")
+
+        found_explicit_attr = False
+        for attr in (
+            "pressed_buttons",
+            "active_buttons",
+            "held_buttons",
+            "active_actions",
+            "pressed_actions",
+            "buttons_down",
+        ):
+            if hasattr(state, attr):
+                found_explicit_attr = True
+                val = getattr(state, attr)
+                if isinstance(val, (set, frozenset, list, tuple)):
+                    btns = {str(b).strip() for b in val if _is_valid_btn(b)}
+                    if btns:
+                        return btns
+                elif isinstance(val, dict):
+                    btns = {str(k).strip() for k, v in val.items() if v and _is_valid_btn(k)}
+                    if btns:
+                        return btns
+
+        for attr in (
+            "active_button",
+            "confirmed_button",
+            "triggered_button",
+            "current_button",
+            "button",
+            "matched_button",
+        ):
+            if hasattr(state, attr):
+                found_explicit_attr = True
+                val = getattr(state, attr)
+                if isinstance(val, str) and _is_valid_btn(val):
+                    return {val.strip()}
+
+        if found_explicit_attr:
+            return set()
+
+        for attr in ("active_gesture", "gesture_label", "active_label"):
+            if hasattr(state, attr):
+                val = getattr(state, attr)
+                if isinstance(val, str) and _is_valid_btn(val):
+                    return {val.strip()}
+        return set()
+
+    def _track_session_gesture_state(self, state: ActionState) -> None:
+        in_minigame = self._active_game_window is not None and self._minigame_with_gestures
+        in_retroarch = self._is_retroarch_running() and self._retroarch_session_with_gestures
+        if not in_minigame and not in_retroarch:
+            if self._prev_session_active_buttons:
+                self._prev_session_active_buttons.clear()
+            return
+
+        active_btns = self._extract_active_buttons_from_state(state)
+        newly_activated = active_btns - self._prev_session_active_buttons
+        self._prev_session_active_buttons = set(active_btns)
+        if not newly_activated:
+            return
+
+        labels_map = self._extract_gesture_labels(self._active_profile)
+        state_label = str(
+            getattr(state, "active_label", "")
+            or getattr(state, "gesture_label", "")
+            or ""
+        ).strip()
+        for btn in newly_activated:
+            lbl = (
+                labels_map.get(btn)
+                or (state_label if len(newly_activated) == 1 else "")
+                or btn
+            ).strip()
+            if not lbl:
+                continue
+            if in_minigame and self._active_game_window is not None:
+                self._active_game_window.record_gesture_activation(lbl)
+            if in_retroarch:
+                self._retroarch_session_gesture_counts[lbl] = (
+                    self._retroarch_session_gesture_counts.get(lbl, 0) + 1
+                )
+
     def _on_live_action_state(self, state: ActionState) -> None:
         self._last_live_state = state
         thr = self.vision.manager.config.sensitivity_threshold
         # Alimentar siempre Activaciones con la señal real de VisionService (historial cronológico local)
         self.activations_view.on_action_state(state, threshold=thr)
+        self._track_session_gesture_state(state)
         if (
             self._diagnostics_tester_active
             and self.stack.currentIndex() == self._page_indices["diagnostics"]
@@ -2334,8 +2451,24 @@ class MainWindow(QMainWindow):
         self._retroarch_session_title = rom_path.stem
         self._retroarch_session_console = console_id
         self._retroarch_session_game_id = f"rom:{rom_path.stem.lower()}"
+        self._retroarch_session_started_mono = time.monotonic()
+        self._retroarch_session_gesture_counts = {}
+        self._prev_session_active_buttons.clear()
+        prof_name = (
+            self._active_profile.name
+            if self._retroarch_session_with_gestures and self._active_profile is not None
+            else (
+                self.library.get_last_config_for_game(
+                    console_id, self._retroarch_session_game_id
+                )
+                or "Sin gestos"
+            )
+        )
         self.home_view.record_recent_game(
-            console_id, self._retroarch_session_game_id, rom_path.stem
+            console_id,
+            self._retroarch_session_game_id,
+            rom_path.stem,
+            profile_name=prof_name,
         )
 
         launcher = RetroArchLauncher(
@@ -2356,6 +2489,8 @@ class MainWindow(QMainWindow):
             )
         except Exception as exc:
             self._retroarch_launcher = None
+            self._retroarch_session_started_mono = None
+            self._retroarch_session_gesture_counts.clear()
             QMessageBox.critical(self, "Error al iniciar RetroArch", str(exc))
             return
 
@@ -2427,9 +2562,18 @@ class MainWindow(QMainWindow):
         with_gestures = self._retroarch_session_with_gestures
         console_id = self._retroarch_session_console
         title = self._retroarch_session_title
+        elapsed_s = (
+            round(max(0.0, time.monotonic() - self._retroarch_session_started_mono), 2)
+            if self._retroarch_session_started_mono is not None
+            else 0.0
+        )
+        gesture_counts = dict(self._retroarch_session_gesture_counts)
 
         self._retroarch_launcher = None
         self._retroarch_session_with_gestures = False
+        self._retroarch_session_started_mono = None
+        self._retroarch_session_gesture_counts = {}
+        self._prev_session_active_buttons.clear()
         self._last_live_state = None
         self._pretest_verified_for_next_launch = False
 
@@ -2443,6 +2587,9 @@ class MainWindow(QMainWindow):
                 score=0,
                 mode="gestos" if with_gestures else "sin_gestos",
                 profile_name=self._active_account.account_id,
+                duration_s=elapsed_s,
+                gesture_counts=gesture_counts,
+                played_at=datetime.now().astimezone().isoformat(),
             )
             try:
                 self.repository.record_game_score(
@@ -2457,7 +2604,19 @@ class MainWindow(QMainWindow):
         )
         self.stats_view.refresh()
         if console_id and title:
-            self.home_view.record_recent_game(console_id, f"rom:{title.lower()}", title)
+            prof_name = (
+                self._active_profile.name
+                if with_gestures and self._active_profile is not None
+                else (
+                    self.library.get_last_config_for_game(
+                        console_id, f"rom:{title.lower()}"
+                    )
+                    or "Sin gestos"
+                )
+            )
+            self.home_view.record_recent_game(
+                console_id, f"rom:{title.lower()}", title, profile_name=prof_name
+            )
         self.home_view.refresh_continue_playing()
         self.showNormal()
         self.raise_()
@@ -2470,6 +2629,7 @@ class MainWindow(QMainWindow):
         self._minigame_focus_timer.stop()
         self._minigame_with_gestures = False
         self._active_game_window = None
+        self._prev_session_active_buttons.clear()
         self._last_live_state = None
         self._pretest_verified_for_next_launch = False
         self.vision.manager.set_foreground_guard(None)
@@ -2488,8 +2648,21 @@ class MainWindow(QMainWindow):
         self.games_view.refresh_scores()
         self.stats_view.refresh()
         if self._active_minigame_id:
+            prof_name = (
+                self._active_profile.name
+                if mode == "gestos" and self._active_profile is not None
+                else (
+                    self.library.get_last_config_for_game(
+                        "prototipo", self._active_minigame_id
+                    )
+                    or "Sin gestos"
+                )
+            )
             self.home_view.record_recent_game(
-                "prototipo", self._active_minigame_id, self._active_minigame_title
+                "prototipo",
+                self._active_minigame_id,
+                self._active_minigame_title,
+                profile_name=prof_name,
             )
         self.home_view.refresh_continue_playing()
 

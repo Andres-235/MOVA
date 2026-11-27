@@ -13,8 +13,16 @@
       },
       "sokoban": {
         "best_score": 900,
-        "sessions_gestos": 4,
-        "sessions_sin_gestos": 3
+        "sessions_gestos": 5,
+        "sessions_sin_gestos": 3,
+        "duration_s": 18.73,
+        "gesture_counts": {
+          "Girar cabeza derecha": 6,
+          "Girar cabeza izquierda": 6,
+          "Subir cejas": 3,
+          "Bajar mirada": 1
+        },
+        "played_at": "2026-11-27T06:32:38.013967-05:00"
       },
       "pong": {
         "best_score": 10,
@@ -78,5 +86,30 @@
         "sessions_sin_gestos": 0
       }
     }
-  }
+  },
+  "last_played": {
+    "default": {
+      "game_id": "sokoban",
+      "title": "Sokoban",
+      "console_id": "prototipo",
+      "profile_name": "config5",
+      "timestamp": "2026-11-27T06:32:38.053093-05:00"
+    }
+  },
+  "history": [
+    {
+      "profile_name": "default",
+      "game_key": "sokoban",
+      "score": 400,
+      "mode": "gestos",
+      "duration_s": 18.73,
+      "gesture_counts": {
+        "Girar cabeza derecha": 6,
+        "Girar cabeza izquierda": 6,
+        "Subir cejas": 3,
+        "Bajar mirada": 1
+      },
+      "played_at": "2026-11-27T06:32:38.013967-05:00"
+    }
+  ]
 }

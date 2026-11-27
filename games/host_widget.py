@@ -7,8 +7,9 @@ al motor de reconocimiento (R9.8, C1).
 
 from __future__ import annotations
 
+from datetime import datetime
 import time
-from typing import Callable, Optional
+from typing import Callable, Mapping, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent, QPainter
@@ -51,6 +52,7 @@ class GameCanvasWidget(QWidget):
 
     pause_changed = Signal(bool)
     score_changed = Signal(int)
+    button_pressed = Signal(str)
 
     def __init__(
         self,
@@ -83,9 +85,12 @@ class GameCanvasWidget(QWidget):
         """Envía un evento lógico (`press` / `release`) al minijuego."""
         now_ms = time.perf_counter() * 1000.0
         if kind == "press":
-            if button not in self._held_start_ms:
+            is_new_press = button not in self._held_start_ms
+            if is_new_press:
                 self._held_start_ms[button] = now_ms
             self.game.handle_event(GameEvent("press", button))
+            if is_new_press:
+                self.button_pressed.emit(button)
         elif kind == "release":
             self._held_start_ms.pop(button, None)
             self.game.handle_event(GameEvent("release", button))
@@ -174,6 +179,7 @@ class GameHostWindow(QMainWindow):
         score_store: Optional[ScoreStore] = None,
         hold_confirm_ms: int = 600,
         on_pause_changed: Optional[Callable[[bool], None]] = None,
+        gesture_labels: Optional[Mapping[str, str]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -183,6 +189,16 @@ class GameHostWindow(QMainWindow):
         self.score_store = score_store or ScoreStore()
         self._on_pause_changed = on_pause_changed
         self._closed_emitted = False
+        self._session_started_mono: float = time.monotonic()
+        self._gesture_labels: dict[str, str] = {
+            str(k): str(v).strip()
+            for k, v in (gesture_labels or {}).items()
+            if str(k).strip() and str(v).strip()
+        }
+        self._gesture_counts: dict[str, int] = {}
+        self._canvas_press_counts: dict[str, int] = {}
+        self.last_duration_s: float = 0.0
+        self.last_gesture_counts: dict[str, int] = {}
 
         self.setWindowTitle(f"MOVA — {game.title}")
         self.resize(820, 620)
@@ -255,6 +271,7 @@ class GameHostWindow(QMainWindow):
         )
         self.canvas.pause_changed.connect(self._handle_pause_changed)
         self.canvas.score_changed.connect(self._handle_score_changed)
+        self.canvas.button_pressed.connect(self._on_canvas_button_pressed)
         root.addWidget(self.canvas, stretch=1)
 
         # Pie con controles del prototipo
@@ -299,15 +316,46 @@ class GameHostWindow(QMainWindow):
         )
         self.lbl_best.setText(f"Récord: {best}")
 
+    def record_gesture_activation(self, gesture_label: str) -> None:
+        """Registra una activación real de gesto durante la partida."""
+        clean = str(gesture_label or "").strip()
+        if not clean:
+            return
+        self._gesture_counts[clean] = self._gesture_counts.get(clean, 0) + 1
+
+    def _on_canvas_button_pressed(self, button: str) -> None:
+        if self.mode != "gestos":
+            return
+        lbl = self._gesture_labels.get(button, button).strip()
+        if lbl:
+            self._canvas_press_counts[lbl] = self._canvas_press_counts.get(lbl, 0) + 1
+
+    def get_session_duration_s(self) -> float:
+        return round(max(0.0, time.monotonic() - self._session_started_mono), 2)
+
+    def get_gesture_counts(self) -> dict[str, int]:
+        if self._gesture_counts:
+            return dict(self._gesture_counts)
+        if self._canvas_press_counts:
+            return dict(self._canvas_press_counts)
+        return {}
+
     def closeEvent(self, event) -> None:
         self.canvas.stop()
         if not self._closed_emitted:
             self._closed_emitted = True
+            duration_s = self.get_session_duration_s()
+            gesture_counts = self.get_gesture_counts()
+            self.last_duration_s = duration_s
+            self.last_gesture_counts = dict(gesture_counts)
             self.score_store.record_session(
                 score_key=self.game.score_key,
                 score=self.game.score,
                 mode=self.mode,
                 profile_name=self.profile_name,
+                duration_s=duration_s,
+                gesture_counts=gesture_counts,
+                played_at=datetime.now().astimezone().isoformat(),
             )
             self.game_closed.emit(self.game.score_key, self.game.score, self.mode)
         super().closeEvent(event)

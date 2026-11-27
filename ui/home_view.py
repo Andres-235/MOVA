@@ -71,7 +71,7 @@ class HomeView(QWidget):
         self._gesture_labels_by_console: dict[str, dict[str, str]] = {}
         self._console_cards: dict[str, ConsoleCard] = {}
         self._minigame_cards: dict[str, GameCoverCard] = {}
-        self._recent_played: Optional[tuple[float, str, str, str]] = None  # (ts, cid, gid, title)
+        self._recent_played: Optional[tuple[float, str, str, str, str]] = None  # (ts, cid, gid, title, profile)
         self._continue_target: tuple[str, str] = (
             "prototipo",
             MINIGAME_CATALOG[0].id if MINIGAME_CATALOG else "snake",
@@ -350,19 +350,46 @@ class HomeView(QWidget):
         game_id: str,
         title: str = "",
         played_at: Optional[float] = None,
+        profile_name: str = "",
+        *,
+        persist: bool = True,
     ) -> None:
-        """Registra en memoria el último juego lanzado o cerrado con su marca de tiempo real."""
+        """Registra en memoria y persiste en disco el último juego lanzado o cerrado."""
         cid = (console_id or "prototipo").strip().lower()
         gid = str(game_id or "").strip()
         if not gid:
             return
-        ts = time.time() if played_at is None else float(played_at)
+        if played_at is None:
+            now_dt = datetime.now().astimezone()
+            ts = now_dt.timestamp()
+            iso_ts = now_dt.isoformat()
+        else:
+            ts = float(played_at)
+            iso_ts = datetime.fromtimestamp(ts).astimezone().isoformat()
+
         resolved_title = title.strip()
         if not resolved_title:
             _, _, resolved_title = self._decode_game_key(gid, default_console=cid)
         elif cid != "prototipo":
             resolved_title = format_rom_title(resolved_title)
-        self._recent_played = (ts, cid, gid, resolved_title)
+
+        resolved_profile = (profile_name or "").strip() or self._resolve_profile_name_for_game(
+            cid, gid
+        )
+        self._recent_played = (ts, cid, gid, resolved_title, resolved_profile)
+
+        if persist:
+            try:
+                self.score_store.set_last_played(
+                    game_id=gid,
+                    title=resolved_title,
+                    console_id=cid,
+                    profile_name=resolved_profile,
+                    account_id=self._account_id,
+                    timestamp=iso_ts,
+                )
+            except Exception:
+                pass
         self.refresh_continue_playing()
 
     def refresh_continue_playing(self) -> None:
@@ -385,16 +412,37 @@ class HomeView(QWidget):
                 return None
         return None
 
-    def _collect_scores_candidates(self) -> list[tuple[float, int, str, str, str]]:
-        """Lee `data/scores.json` (`ScoreStore`) incluyendo los 5 minijuegos y sesiones RetroArch."""
-        candidates: list[tuple[float, int, str, str, str]] = []
-        scores_mtime = 0.0
+    def _collect_last_played_candidates(self) -> list[tuple[float, int, str, str, str, str]]:
+        """Lee el registro persistido `last_played` desde `ScoreStore` (`scores.json`)."""
+        candidates: list[tuple[float, int, str, str, str, str]] = []
         try:
-            sp = getattr(self.score_store, "path", None)
-            if sp is not None and Path(sp).exists():
-                scores_mtime = float(Path(sp).stat().st_mtime)
+            getter = getattr(self.score_store, "get_last_played", None)
+            rec = getter(self._account_id) if callable(getter) else None
         except Exception:
-            scores_mtime = 0.0
+            rec = None
+        if not isinstance(rec, dict) or not rec.get("game_id"):
+            return candidates
+
+        ts = None
+        for tk in ("timestamp", "played_at", "last_played_at", "last_played_ts", "updated_at"):
+            ts = self._parse_timestamp(rec.get(tk))
+            if ts is not None:
+                break
+        if ts is None:
+            ts = 1.0
+        raw_cid = str(rec.get("console_id") or rec.get("console") or "").strip().lower()
+        raw_gid = str(rec.get("game_id") or "").strip()
+        raw_title = str(rec.get("title") or "").strip()
+        prof_name = str(rec.get("profile_name") or "").strip()
+        cid, gid, title = self._decode_game_key(
+            raw_gid, default_console=raw_cid, explicit_title=raw_title
+        )
+        candidates.append((ts, 500, cid, gid, title, prof_name))
+        return candidates
+
+    def _collect_scores_candidates(self) -> list[tuple[float, int, str, str, str, str]]:
+        """Lee `data/scores.json` (`ScoreStore`) incluyendo los 5 minijuegos y sesiones RetroArch."""
+        candidates: list[tuple[float, int, str, str, str, str]] = []
 
         summary = self.score_store.get_summary(self._account_id)
         for idx, (gkey, info) in enumerate(summary.items()):
@@ -407,15 +455,22 @@ class HomeView(QWidget):
             if sessions <= 0 and best <= 0:
                 continue
             ts = None
-            for tk in ("last_played_ts", "last_played_at", "last_played", "updated_at", "timestamp"):
+            for tk in (
+                "played_at",
+                "last_played_ts",
+                "last_played_at",
+                "last_played",
+                "updated_at",
+                "timestamp",
+            ):
                 ts = self._parse_timestamp(info.get(tk))
                 if ts is not None:
                     break
             if ts is None:
-                # Usar mtime real de scores.json + orden de inserción como desempate determinista
-                ts = (scores_mtime + idx * 1e-4) if scores_mtime > 0 else float(idx + 1)
+                # Registros heredados sin timestamp real no deben superar marcas ISO reales
+                ts = float(idx + 1)
             cid, gid, title = self._decode_game_key(gkey)
-            candidates.append((ts, sessions, cid, gid, title))
+            candidates.append((ts, sessions, cid, gid, title, ""))
 
         # Revisar también historial explícito de sesiones en scores.json si existe
         try:
@@ -432,29 +487,27 @@ class HomeView(QWidget):
                     if not gkey:
                         continue
                     ts = None
-                    for tk in ("timestamp", "played_at", "ended_at", "created_at"):
+                    for tk in ("played_at", "timestamp", "ended_at", "created_at"):
                         ts = self._parse_timestamp(item.get(tk))
                         if ts is not None:
                             break
                     if ts is None:
-                        ts = scores_mtime + idx * 1e-3
+                        ts = float(idx + 1) * 0.5
                     cid, gid, title = self._decode_game_key(gkey)
-                    candidates.append((ts, 1, cid, gid, title))
+                    candidates.append((ts, 1, cid, gid, title, ""))
         except Exception:
             pass
         return candidates
 
-    def _collect_library_candidates(self) -> list[tuple[float, int, str, str, str]]:
+    def _collect_library_candidates(self) -> list[tuple[float, int, str, str, str, str]]:
         """Lee `library_state.json` en solo lectura para detectar la última ROM o juego asignado."""
         if self._library is None:
             return []
-        candidates: list[tuple[float, int, str, str, str]] = []
-        lib_mtime = 0.0
+        candidates: list[tuple[float, int, str, str, str, str]] = []
         raw: Optional[dict] = None
         try:
             state_path = getattr(self._library, "state_path", None)
             if state_path is not None and Path(state_path).exists():
-                lib_mtime = float(Path(state_path).stat().st_mtime)
                 with Path(state_path).open("r", encoding="utf-8") as fh:
                     loaded = json.load(fh)
                     if isinstance(loaded, dict):
@@ -469,62 +522,81 @@ class HomeView(QWidget):
         if not isinstance(raw, dict):
             return candidates
 
+        def _append_record(val: dict, fallback_key: str = "", fallback_console: str = "", idx: int = 0) -> None:
+            ts = None
+            for tk in (
+                "timestamp",
+                "played_at",
+                "last_played_ts",
+                "last_played_at",
+                "last_played",
+                "updated_at",
+            ):
+                ts = self._parse_timestamp(val.get(tk))
+                if ts is not None:
+                    break
+            if ts is None:
+                if not (str(fallback_key).startswith("rom:") or fallback_console in RETRO_CONSOLE_IDS):
+                    return
+                ts = float(idx + 1) * 0.25
+            if ts <= 0.0:
+                return
+
+            raw_cid = str(val.get("console_id") or val.get("console") or fallback_console or "")
+            raw_gid = str(val.get("game_id") or fallback_key)
+            if not raw_gid:
+                return
+            raw_title = str(val.get("title") or val.get("game_title") or "")
+            prof_name = str(val.get("profile_name") or "").strip()
+            cid, gid, title = self._decode_game_key(
+                raw_gid, default_console=raw_cid, explicit_title=raw_title
+            )
+            candidates.append((ts, 1, cid, gid, title, prof_name))
+
         # Buscar marcas de tiempo en estructuras de historial / asignaciones por juego
         def _scan_game_map(mapping: object, fallback_console: str = "") -> None:
             if not isinstance(mapping, dict):
                 return
+            # Si el nodo ya es un registro directo {game_id, title, console_id, timestamp}
+            if mapping.get("game_id") and any(
+                tk in mapping for tk in ("timestamp", "played_at", "last_played_at", "console_id")
+            ):
+                _append_record(mapping, fallback_key=str(mapping.get("game_id") or ""), fallback_console=fallback_console)
+                return
             for idx, (k, val) in enumerate(mapping.items()):
                 if not isinstance(val, dict):
                     continue
-                # Si la clave es una consola que agrupa juegos dentro
                 if k in ("prototipo", "atari2600", "nes", "snes", "genesis") and not any(
-                    tk in val for tk in ("config_name", "last_config", "game_id", "timestamp", "updated_at")
+                    tk in val
+                    for tk in ("config_name", "last_config", "game_id", "timestamp", "updated_at")
                 ):
                     _scan_game_map(val, fallback_console=k)
                     continue
+                _append_record(val, fallback_key=str(k), fallback_console=fallback_console, idx=idx)
 
-                ts = None
-                for tk in ("last_played_ts", "last_played_at", "last_played", "updated_at", "timestamp"):
-                    ts = self._parse_timestamp(val.get(tk))
-                    if ts is not None:
-                        break
-                if ts is None:
-                    # Solo competir contra scores.json si el registro tiene marca real o es una ROM jugada
-                    if not (str(k).startswith("rom:") or fallback_console in RETRO_CONSOLE_IDS):
-                        continue
-                    ts = (lib_mtime - 1.0 + idx * 1e-4) if lib_mtime > 0 else 0.0
-                if ts <= 0.0:
-                    continue
-
-                raw_cid = str(val.get("console") or val.get("console_id") or fallback_console or "")
-                raw_gid = str(val.get("game_id") or k)
-                raw_title = str(val.get("game_title") or val.get("title") or "")
-                cid, gid, title = self._decode_game_key(
-                    raw_gid, default_console=raw_cid, explicit_title=raw_title
-                )
-                candidates.append((ts, 1, cid, gid, title))
-
-        for top_key in ("recent_games", "last_played", "game_configs", "assignments", "games"):
+        for top_key in ("last_played", "recent_games", "game_configs", "assignments", "games"):
             node = raw.get(top_key)
             if isinstance(node, list):
                 for idx, item in enumerate(node):
                     if isinstance(item, dict):
-                        _scan_game_map({str(item.get("game_id") or idx): item})
+                        _append_record(item, fallback_key=str(item.get("game_id") or idx), idx=idx)
             elif isinstance(node, dict):
                 _scan_game_map(node)
         return candidates
 
     def _refresh_continue_card(self) -> None:
-        candidates: list[tuple[float, int, str, str, str]] = []
+        candidates: list[tuple[float, int, str, str, str, str]] = []
         if self._recent_played is not None:
-            ts, cid, gid, title = self._recent_played
-            candidates.append((ts, 999, cid, gid, title))
+            ts, cid, gid, title, prof_name = self._recent_played
+            candidates.append((ts, 999, cid, gid, title, prof_name))
+        candidates.extend(self._collect_last_played_candidates())
         candidates.extend(self._collect_scores_candidates())
         candidates.extend(self._collect_library_candidates())
 
+        saved_profile = ""
         if candidates:
             candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-            _, _, cid, gid, title = candidates[0]
+            _, _, cid, gid, title, saved_profile = candidates[0]
             eyebrow = "CONTINUAR JUGANDO"
         else:
             rec = MINIGAME_CATALOG[0]
@@ -534,6 +606,8 @@ class HomeView(QWidget):
         self._continue_target = (cid, gid)
         cname = CONSOLE_DISPLAY_TITLES.get(cid, cid.upper())
         profile_name = self._resolve_profile_name_for_game(cid, gid)
+        if saved_profile and profile_name in ("Sin perfil configurado", "Sin perfil calibrado aún"):
+            profile_name = saved_profile
 
         self.lbl_continue_eyebrow.setText(eyebrow)
         self.lbl_continue_title.setText(title)
@@ -575,11 +649,13 @@ class HomeView(QWidget):
                         return cid, f"rom:{rom.title.lower()}", format_rom_title(rom.title)
             return "nes", f"rom:{stem.lower()}", format_rom_title(explicit_title or stem)
         if default_console in RETRO_CONSOLE_IDS:
-            return default_console, raw, format_rom_title(explicit_title or raw)
+            return default_console, f"rom:{low}", format_rom_title(explicit_title or raw)
         rec = MINIGAME_CATALOG[0]
         return "prototipo", rec.id, rec.title
 
     def set_library(self, library: ConfigurationLibrary, account_id: str = "default") -> None:
+        if account_id != self._account_id:
+            self._recent_played = None
         self._library = library
         self._account_id = account_id
         self.refresh_favorites()
