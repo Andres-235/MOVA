@@ -8,8 +8,10 @@ from typing import Optional
 
 import cv2
 import numpy as np
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QIcon, QImage, QPixmap
+from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import QApplication
 
 APP_LOGO_PATH: Path = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
 
@@ -34,7 +36,8 @@ class LayoutMetrics:
     main_height: int = 800
     min_width: int = 1100
     min_height: int = 680
-    sidebar_width: int = 230
+    sidebar_width: int = 232
+    sidebar_collapsed_width: int = 68
     overlay_width: int = 296
     overlay_height: int = 292
     overlay_cam_width: int = 280
@@ -45,29 +48,129 @@ class LayoutMetrics:
 
 LAYOUT = LayoutMetrics()
 
-# Paleta oscura exacta de design_reference.html
+# Paleta oscura unificada de MOVA (Fase 1)
 COLORS: dict[str, str] = {
-    "bg_root": "#0d0f14",
-    "bg_surface": "#161a22",
-    "bg_card": "#161a22",
-    "bg_elevated": "#1f2430",
-    "bg_card_hover": "#252b39",
-    "border": "#262c39",
-    "border_strong": "#343c4e",
-    "text_primary": "#eef0f5",
-    "text_secondary": "#c5cbd8",
-    "text_muted": "#8b93a4",
-    "accent": "#0a84ff",
-    "accent_dark": "#006fe0",
+    "bg_root": "#0F1117",
+    "bg_surface": "#171A22",
+    "bg_card": "#171A22",
+    "bg_elevated": "#1E222D",
+    "bg_card_hover": "#1E222D",
+    "border": "#2A2F3A",
+    "border_strong": "#3A4150",
+    "text_primary": "#EEF0F5",
+    "text_secondary": "#C5CBD8",
+    "text_muted": "#9CA3AF",
+    "accent": "#0A84FF",
+    "accent_hover": "#2997FF",
+    "accent_dark": "#006FE0",
     "accent_soft": "rgba(10, 132, 255, 0.16)",
-    "purple": "#bf5af2",
-    "success": "#30d158",
+    "purple": "#0A84FF",
+    "success": "#30D158",
     "success_bg": "rgba(48, 209, 88, 0.16)",
-    "warning": "#ff9f0a",
+    "warning": "#FF9F0A",
     "warning_bg": "rgba(255, 159, 10, 0.16)",
-    "danger": "#ff453a",
+    "danger": "#FF453A",
     "danger_bg": "rgba(255, 69, 58, 0.16)",
 }
+
+# Iconos vectoriales limpios estilo Lucide (atribución licencia ISC: https://lucide.dev)
+SVG_ICONS: dict[str, str] = {
+    "menu_toggle": (
+        '<line x1="4" y1="6" x2="20" y2="6"/>'
+        '<line x1="4" y1="12" x2="20" y2="12"/>'
+        '<line x1="4" y1="18" x2="20" y2="18"/>'
+    ),
+    "home": (
+        '<path d="M3 10.5L12 3l9 7.5"/>'
+        '<path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/>'
+        '<path d="M9 21v-6h6v6"/>'
+    ),
+    "library": (
+        '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>'
+    ),
+    "favorites": (
+        '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3'
+        'c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5'
+        'c0 2.3 1.5 4.05 3 5.5l7 7Z"/>'
+    ),
+    "sliders": (
+        '<line x1="4" y1="21" x2="4" y2="14"/>'
+        '<line x1="4" y1="10" x2="4" y2="3"/>'
+        '<line x1="12" y1="21" x2="12" y2="12"/>'
+        '<line x1="12" y1="8" x2="12" y2="3"/>'
+        '<line x1="20" y1="21" x2="20" y2="16"/>'
+        '<line x1="20" y1="12" x2="20" y2="3"/>'
+        '<line x1="2" y1="14" x2="6" y2="14"/>'
+        '<line x1="10" y1="8" x2="14" y2="8"/>'
+        '<line x1="18" y1="16" x2="22" y2="16"/>'
+    ),
+    "activity": '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+    "bar_chart": (
+        '<line x1="18" y1="20" x2="18" y2="10"/>'
+        '<line x1="12" y1="20" x2="12" y2="4"/>'
+        '<line x1="6" y1="20" x2="6" y2="14"/>'
+    ),
+    "settings": (
+        '<circle cx="12" cy="12" r="3"/>'
+        '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83'
+        'l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0'
+        'v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06'
+        'a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82'
+        'a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9'
+        'a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06'
+        'a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09'
+        'a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06'
+        'a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9'
+        'a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>'
+    ),
+    "user": (
+        '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/>'
+        '<circle cx="12" cy="7" r="4"/>'
+    ),
+    "logout": (
+        '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>'
+        '<polyline points="16 17 21 12 16 7"/>'
+        '<line x1="21" y1="12" x2="9" y2="12"/>'
+    ),
+}
+
+
+def render_svg_icon(svg_body: str, color: str = "#E5E7EB", size: int = 20) -> QIcon:
+    """Renderiza un icono SVG vectorial estilo Lucide (ISC) en HiDPI (`2x`/`3x`).
+
+    Acepta tanto una clave de `SVG_ICONS` como trazos SVG directos.
+    """
+    body = SVG_ICONS.get(svg_body, svg_body)
+    if "<svg" in body:
+        svg_xml = body
+    else:
+        svg_xml = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" '
+            'viewBox="0 0 24 24" fill="none" '
+            f'stroke="{color}" stroke-width="2" '
+            'stroke-linecap="round" stroke-linejoin="round">'
+            f"{body}</svg>"
+        )
+
+    renderer = QSvgRenderer(QByteArray(svg_xml.encode("utf-8")))
+    icon = QIcon()
+    app = QApplication.instance()
+    screen_dpr = 2.0
+    if app is not None and app.primaryScreen() is not None:
+        screen_dpr = float(app.primaryScreen().devicePixelRatio())
+    scale_factors = (2, 3) if screen_dpr <= 2.0 else (3, 2)
+
+    for dpr in scale_factors:
+        px = max(1, int(size * dpr))
+        pixmap = QPixmap(px, px)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        renderer.render(painter)
+        painter.end()
+        pixmap.setDevicePixelRatio(float(dpr))
+        icon.addPixmap(pixmap)
+    return icon
 
 # Degradados exactos de consolas según design_reference.html
 CONSOLE_GRADIENTS: dict[str, tuple[str, str]] = {
@@ -111,12 +214,16 @@ QMainWindow, QDialog {{
     background-color: {COLORS["bg_root"]};
     color: {COLORS["text_primary"]};
     font-family: "Segoe UI", "Inter", Arial, sans-serif;
-    font-size: 14px;
+    font-size: 15px;
 }}
 
 QWidget {{
     color: {COLORS["text_primary"]};
     font-family: "Segoe UI", "Inter", Arial, sans-serif;
+}}
+
+QWidget[optionRow="true"] {{
+    min-height: 44px;
 }}
 
 QFrame[card="true"] {{
@@ -139,7 +246,7 @@ QFrame[modalCard="true"] {{
 
 QLabel[role="hero"] {{
     font-size: 28px;
-    font-weight: 700;
+    font-weight: 800;
     color: {COLORS["text_primary"]};
 }}
 
@@ -161,23 +268,23 @@ QLabel[role="subtitle"] {{
 }}
 
 QLabel[role="muted"] {{
-    font-size: 12px;
+    font-size: 12.5px;
     color: {COLORS["text_muted"]};
 }}
 
 QPushButton {{
     background-color: {COLORS["bg_elevated"]};
     color: {COLORS["text_primary"]};
-    border: 1px solid transparent;
+    border: 2px solid transparent;
     border-radius: 10px;
-    padding: 9px 16px;
+    padding: 8px 14px;
     font-weight: 600;
-    font-size: 13px;
+    font-size: 14px;
     min-height: 20px;
 }}
 
 QPushButton:hover {{
-    background-color: {COLORS["bg_card_hover"]};
+    background-color: #252A38;
     border-color: {COLORS["border_strong"]};
 }}
 
@@ -185,34 +292,48 @@ QPushButton:pressed {{
     background-color: {COLORS["bg_root"]};
 }}
 
+QPushButton:focus {{
+    border: 2px solid {COLORS["accent"]};
+}}
+
 QPushButton:disabled {{
-    background-color: #161a22;
-    color: #555e70;
-    border-color: #1f2430;
+    background-color: {COLORS["bg_surface"]};
+    color: #555E70;
+    border-color: {COLORS["border"]};
+}}
+
+QPushButton[navBtn="true"], QPushButton[actionBtn="true"] {{
+    min-height: 44px;
 }}
 
 QPushButton[variant="primary"] {{
     background-color: {COLORS["accent"]};
-    color: #ffffff;
-    border: 1px solid {COLORS["accent"]};
+    color: #FFFFFF;
+    border: 2px solid {COLORS["accent"]};
     font-weight: 700;
+    min-height: 44px;
+    padding: 8px 18px;
 }}
 
 QPushButton[variant="primary"]:hover {{
-    background-color: #2693ff;
-    border-color: #2693ff;
+    background-color: {COLORS["accent_hover"]};
+    border-color: {COLORS["accent_hover"]};
+}}
+
+QPushButton[variant="primary"]:focus {{
+    border: 2px solid #FFFFFF;
 }}
 
 QPushButton[variant="primary"]:disabled {{
-    background-color: #1b2d45;
-    color: #6b7d96;
-    border-color: #1b2d45;
+    background-color: #1B2D45;
+    color: #6B7D96;
+    border-color: #1B2D45;
 }}
 
 QPushButton[variant="ghost"] {{
     background-color: transparent;
     color: {COLORS["text_primary"]};
-    border: 1px solid {COLORS["border"]};
+    border: 2px solid {COLORS["border"]};
 }}
 
 QPushButton[variant="ghost"]:hover {{
@@ -220,57 +341,73 @@ QPushButton[variant="ghost"]:hover {{
     border-color: {COLORS["accent"]};
 }}
 
+QPushButton[variant="ghost"]:focus {{
+    border: 2px solid {COLORS["accent"]};
+}}
+
 QPushButton[variant="link"] {{
     background-color: transparent;
     color: {COLORS["accent"]};
-    border: none;
-    padding: 4px 2px;
+    border: 2px solid transparent;
+    padding: 4px 4px;
     font-weight: 600;
 }}
 
 QPushButton[variant="link"]:hover {{
-    color: #40a0ff;
+    color: {COLORS["accent_hover"]};
     text-decoration: underline;
+}}
+
+QPushButton[variant="link"]:focus {{
+    border: 2px solid {COLORS["accent"]};
 }}
 
 QPushButton[variant="success"] {{
     background-color: {COLORS["success"]};
-    color: #07190d;
-    border: 1px solid {COLORS["success"]};
+    color: #07190D;
+    border: 2px solid {COLORS["success"]};
     font-weight: 700;
+    min-height: 44px;
 }}
 
 QPushButton[variant="success"]:hover {{
-    background-color: #42dc69;
+    background-color: #42DC69;
+    border-color: #42DC69;
 }}
 
 QPushButton[variant="danger"] {{
     background-color: transparent;
     color: {COLORS["danger"]};
-    border: 1px solid {COLORS["border"]};
+    border: 2px solid {COLORS["border"]};
     font-weight: 600;
 }}
 
 QPushButton[variant="danger"]:hover {{
-    background-color: rgba(255, 69, 58, 0.14);
+    background-color: {COLORS["danger_bg"]};
     border-color: {COLORS["danger"]};
+}}
+
+QPushButton[variant="danger"]:focus {{
+    border: 2px solid {COLORS["danger"]};
 }}
 
 QPushButton[variant="dangerSolid"] {{
     background-color: {COLORS["danger"]};
-    color: #ffffff;
-    border: 1px solid {COLORS["danger"]};
+    color: #FFFFFF;
+    border: 2px solid {COLORS["danger"]};
     font-weight: 700;
+    min-height: 44px;
 }}
 
 QPushButton[variant="dangerSolid"]:hover {{
-    background-color: #ff5e54;
+    background-color: #FF5E54;
+    border-color: #FF5E54;
 }}
 
 QPushButton[variant="warning"] {{
-    background-color: rgba(255, 159, 10, 0.18);
+    background-color: {COLORS["warning_bg"]};
     color: {COLORS["warning"]};
-    border: 1px solid {COLORS["warning"]};
+    border: 2px solid {COLORS["warning"]};
     font-weight: 700;
 }}
 
@@ -281,21 +418,25 @@ QPushButton[variant="warning"]:hover {{
 QLineEdit, QComboBox {{
     background-color: {COLORS["bg_elevated"]};
     color: {COLORS["text_primary"]};
-    border: 1px solid transparent;
+    border: 2px solid transparent;
     border-radius: 10px;
-    padding: 9px 12px;
-    min-height: 20px;
-    font-size: 13px;
+    padding: 8px 12px;
+    min-height: 22px;
+    font-size: 14px;
 }}
 
-QLineEdit:focus, QComboBox:focus {{
+QLineEdit:focus {{
     border: 2px solid {COLORS["accent"]};
 }}
 
+QComboBox:hover {{
+    border: 2px solid {COLORS["border_strong"]};
+}}
+
 QLineEdit:disabled, QComboBox:disabled {{
-    background-color: #131720;
-    color: #5b6375;
-    border: 1px solid #1f2430;
+    background-color: #13161F;
+    color: #5B6375;
+    border: 2px solid {COLORS["border"]};
 }}
 
 QComboBox::drop-down {{
@@ -307,23 +448,30 @@ QComboBox QAbstractItemView {{
     background-color: {COLORS["bg_surface"]};
     color: {COLORS["text_primary"]};
     selection-background-color: {COLORS["accent"]};
-    selection-color: #ffffff;
+    selection-color: #FFFFFF;
     border: 1px solid {COLORS["border"]};
     border-radius: 8px;
     padding: 4px;
 }}
 
 QCheckBox {{
-    spacing: 8px;
+    spacing: 10px;
     color: {COLORS["text_primary"]};
-    font-size: 13px;
+    font-size: 14px;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    padding: 2px;
+}}
+
+QCheckBox:focus {{
+    border: 2px solid {COLORS["accent"]};
 }}
 
 QCheckBox::indicator {{
-    width: 18px;
-    height: 18px;
-    border-radius: 5px;
-    border: 1px solid {COLORS["border_strong"]};
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: 2px solid {COLORS["border_strong"]};
     background-color: {COLORS["bg_elevated"]};
 }}
 
@@ -335,14 +483,14 @@ QCheckBox::indicator:checked {{
 QRadioButton {{
     spacing: 8px;
     color: {COLORS["text_primary"]};
-    font-size: 13px;
+    font-size: 14px;
 }}
 
 QRadioButton::indicator {{
-    width: 16px;
-    height: 16px;
-    border-radius: 8px;
-    border: 1px solid {COLORS["border_strong"]};
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    border: 2px solid {COLORS["border_strong"]};
     background-color: {COLORS["bg_elevated"]};
 }}
 
@@ -381,11 +529,42 @@ QSlider::sub-page:horizontal {{
 
 QSlider::handle:horizontal {{
     background: {COLORS["accent"]};
-    border: 2px solid #ffffff;
-    width: 16px;
-    height: 16px;
-    margin: -6px 0;
-    border-radius: 9px;
+    border: 2px solid #FFFFFF;
+    width: 18px;
+    height: 18px;
+    margin: -7px 0;
+    border-radius: 10px;
+}}
+
+QSlider::handle:focus {{
+    background: {COLORS["accent_hover"]};
+    border: 2px solid #FFFFFF;
+}}
+
+QMenu {{
+    background-color: {COLORS["bg_surface"]};
+    color: {COLORS["text_primary"]};
+    border: 1px solid {COLORS["border"]};
+    border-radius: 12px;
+    padding: 6px;
+    font-size: 14px;
+}}
+
+QMenu::item {{
+    padding: 9px 14px;
+    border-radius: 8px;
+    min-height: 24px;
+}}
+
+QMenu::item:selected {{
+    background-color: {COLORS["bg_elevated"]};
+    color: {COLORS["text_primary"]};
+}}
+
+QMenu::separator {{
+    height: 1px;
+    background-color: {COLORS["border"]};
+    margin: 5px 8px;
 }}
 
 QScrollArea {{
@@ -433,7 +612,6 @@ QListWidget {{
     border: 1px solid {COLORS["border"]};
     border-radius: 12px;
     padding: 6px;
-    outline: none;
 }}
 
 QListWidget::item {{
@@ -449,7 +627,7 @@ QListWidget::item:hover {{
 
 QListWidget::item:selected {{
     background-color: rgba(10, 132, 255, 0.22);
-    color: #ffffff;
+    color: #FFFFFF;
     border: 1px solid {COLORS["accent"]};
 }}
 
@@ -471,7 +649,7 @@ QToolTip {{
     border: 1px solid {COLORS["border_strong"]};
     border-radius: 8px;
     padding: 6px 10px;
-    font-size: 12px;
+    font-size: 13px;
 }}
 """
 

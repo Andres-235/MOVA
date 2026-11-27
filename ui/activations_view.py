@@ -616,7 +616,9 @@ class ActivationsView(QWidget):
         for btn_name, (bar, lbl_p, lbl_s) in self._row_widgets.items():
             raw = float(scores.get(btn_name, 0.0)) if face_ok else 0.0
             pct = max(0, min(100, int(round(raw * 100.0))))
-            is_on = face_ok and ((btn_name in active_set) or (raw >= thr))
+            # R7.12: máximo 3 acciones simultáneas -> ACTIVO ✓ y el historial dependen
+            # estrictamente de que el botón esté dentro de `state.active_buttons`.
+            is_on = face_ok and (btn_name in active_set)
 
             bar.setValue(pct)
             bar.setStyleSheet(_ACT_BAR_ON if is_on else _ACT_BAR_IDLE)

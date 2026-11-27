@@ -31,7 +31,7 @@
     "prototipo:pong": "pong",
     "prototipo:sokoban": "sokoban",
     "prototipo:tictactoe": "tictactoe",
-    "prototipo:snake": "La culebrita (Snake)",
+    "prototipo:snake": "snake",
     "atari2600:rom:sheepitup_ntsc": "rom:sheepitup_ntsc"
   },
   "last_config_by_game": {

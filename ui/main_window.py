@@ -20,14 +20,30 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import (
+    QEasingCurve,
+    QParallelAnimationGroup,
+    QPoint,
+    QPropertyAnimation,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
+    QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
+    QPushButton,
+    QSizePolicy,
     QStackedWidget,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -57,12 +73,10 @@ from recognition.storage import (
 from ui.activations_view import ActivationsView
 from ui.auth.login_dialog import LoginDialog
 from ui.calibration_view import CalibrationView
-from ui.consoles_view import ConsolesView
 from ui.diagnostics_view import DiagnosticsView
 from ui.favorites_view import FavoritesView
 from ui.floating_overlay import FloatingCameraOverlay
 from ui.games_view import GamesView
-from ui.home.sidebar import SidebarNav
 from ui.home_view import HomeView
 from ui.library_view import LibraryView
 from ui.play_config_dialog import TemporaryConfigPostDialog
@@ -72,8 +86,392 @@ from ui.profiles_view import ProfilesView
 from ui.retroarch_view import RetroArchView
 from ui.settings_view import SettingsView
 from ui.stats_view import StatsView
-from ui.theme.layout import LAYOUT, load_app_icon
+from ui.theme.layout import (
+    COLORS,
+    LAYOUT,
+    SVG_ICONS,
+    load_app_icon,
+    render_svg_icon,
+)
 from ui.vision_service import VisionService
+
+
+class _CollapsibleSidebarNav(QFrame):
+    """Barra lateral colapsable (`232 px` <-> `68 px`) con iconos SVG uniformes y menú de perfil."""
+
+    nav_requested = Signal(str)
+    profile_requested = Signal()
+    logout_requested = Signal()
+    collapsed_changed = Signal(bool)
+
+    EXPANDED_WIDTH = LAYOUT.sidebar_width
+    COLLAPSED_WIDTH = LAYOUT.sidebar_collapsed_width
+
+    _NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
+        (
+            "JUGAR",
+            (
+                ("home", "Inicio", "home"),
+                ("library", "Biblioteca", "library"),
+                ("favs", "Favoritos", "favorites"),
+            ),
+        ),
+        (
+            "CONTROL",
+            (
+                ("configs", "Configuraciones", "sliders"),
+                ("activations", "Activaciones", "activity"),
+                ("stats", "Estadísticas", "bar_chart"),
+            ),
+        ),
+        (
+            "SISTEMA",
+            (
+                ("settings", "Ajustes", "settings"),
+            ),
+        ),
+    )
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._collapsed: bool = False
+        self._active_key: str = "home"
+        self._user_name: str = "Jugador principal"
+        self._user_is_guest: bool = True
+        self._db_error_msg: str = ""
+
+        self.nav_buttons: dict[str, QPushButton] = {}
+        self._btn_meta: dict[str, tuple[str, str]] = {}  # key -> (label, icon_key)
+        self._group_headers: list[QLabel] = []
+        self._anim_group: Optional[QParallelAnimationGroup] = None
+
+        self.setMinimumWidth(self.EXPANDED_WIDTH)
+        self.setMaximumWidth(self.EXPANDED_WIDTH)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        self.setStyleSheet(
+            f"QFrame#_CollapsibleSidebarNav {{ background-color: {COLORS['bg_surface']}; "
+            f"border-right: 1px solid {COLORS['border']}; border-radius: 0px; }}"
+        )
+        self.setObjectName("_CollapsibleSidebarNav")
+
+        self._build_ui()
+        self.set_active_nav("home")
+
+    @property
+    def is_collapsed(self) -> bool:
+        return self._collapsed
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 14, 10, 14)
+        root.setSpacing(6)
+        self._root_layout = root
+
+        # Cabecera: logo MOVA + botón colapsar SVG (20x20)
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(4, 2, 2, 8)
+        brand_row.setSpacing(8)
+        self._brand_row = brand_row
+
+        self._brand_wrap = QWidget(self)
+        bw_lay = QHBoxLayout(self._brand_wrap)
+        bw_lay.setContentsMargins(0, 0, 0, 0)
+        bw_lay.setSpacing(8)
+
+        self._lbl_logo_icon = QLabel(self._brand_wrap)
+        app_icon = load_app_icon()
+        if not app_icon.isNull():
+            self._lbl_logo_icon.setPixmap(app_icon.pixmap(26, 26))
+        self._lbl_logo_icon.setFixedSize(26, 26)
+        bw_lay.addWidget(self._lbl_logo_icon)
+
+        self._lbl_brand = QLabel("MOVA", self._brand_wrap)
+        self._lbl_brand.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 19px; font-weight: 800; "
+            "letter-spacing: 0.8px; border: none; background: transparent;"
+        )
+        bw_lay.addWidget(self._lbl_brand)
+        bw_lay.addStretch(1)
+        brand_row.addWidget(self._brand_wrap, stretch=1)
+
+        self.btn_toggle_collapse = QPushButton("", self)
+        self.btn_toggle_collapse.setProperty("navBtn", True)
+        self.btn_toggle_collapse.setCursor(Qt.PointingHandCursor)
+        self.btn_toggle_collapse.setFixedSize(44, 44)
+        self.btn_toggle_collapse.setIcon(render_svg_icon(SVG_ICONS["menu_toggle"], "#9CA3AF", 20))
+        self.btn_toggle_collapse.setIconSize(QSize(20, 20))
+        self.btn_toggle_collapse.setToolTip("Colapsar menú")
+        self.btn_toggle_collapse.setStyleSheet(
+            "QPushButton { background-color: transparent; border: 2px solid transparent; "
+            "border-radius: 10px; padding: 0px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        self.btn_toggle_collapse.clicked.connect(self.toggle_collapsed)
+        brand_row.addWidget(self.btn_toggle_collapse, alignment=Qt.AlignVCenter)
+        root.addLayout(brand_row)
+
+        # 3 bloques de navegación separados por líneas divisoras #2A2F3A y micro-encabezados
+        for g_idx, (group_title, items) in enumerate(self._NAV_GROUPS):
+            if g_idx > 0:
+                div = QFrame(self)
+                div.setFixedHeight(1)
+                div.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
+                root.addSpacing(4)
+                root.addWidget(div)
+                root.addSpacing(4)
+
+            hdr_lbl = QLabel(group_title, self)
+            hdr_lbl.setStyleSheet(
+                f"color: {COLORS['text_muted']}; font-size: 11px; font-weight: 700; "
+                "letter-spacing: 1.0px; padding: 4px 10px 2px 10px; "
+                "border: none; background: transparent;"
+            )
+            self._group_headers.append(hdr_lbl)
+            root.addWidget(hdr_lbl)
+
+            for key, label, icon_key in items:
+                btn = QPushButton(label, self)
+                btn.setProperty("navBtn", True)
+                btn.setCheckable(True)
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.setMinimumHeight(44)
+                btn.setIconSize(QSize(20, 20))
+                btn.setToolTip(label)
+                btn.clicked.connect(lambda _chk=False, k=key: self.nav_requested.emit(k))
+                self.nav_buttons[key] = btn
+                self._btn_meta[key] = (label, icon_key)
+                root.addWidget(btn)
+
+        root.addStretch(1)
+
+        # Separador inferior + bloque de usuario clicable (menú Cambiar cuenta / Cerrar sesión)
+        bottom_div = QFrame(self)
+        bottom_div.setFixedHeight(1)
+        bottom_div.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
+        root.addWidget(bottom_div)
+        root.addSpacing(4)
+
+        self.btn_user_menu = QPushButton(self)
+        self.btn_user_menu.setProperty("navBtn", True)
+        self.btn_user_menu.setCursor(Qt.PointingHandCursor)
+        self.btn_user_menu.setMinimumHeight(52)
+        self.btn_user_menu.setStyleSheet(
+            "QPushButton { background-color: transparent; border: 2px solid transparent; "
+            "border-radius: 11px; padding: 6px 8px; text-align: left; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        self.btn_user_menu.clicked.connect(self._open_user_popup_menu)
+
+        u_lay = QHBoxLayout(self.btn_user_menu)
+        u_lay.setContentsMargins(2, 2, 2, 2)
+        u_lay.setSpacing(10)
+        self._user_layout = u_lay
+
+        # Avatar circular + punto rojo discreto SOLO si falla la conexión a la BD
+        self._avatar_wrap = QWidget(self.btn_user_menu)
+        self._avatar_wrap.setFixedSize(36, 36)
+        self._avatar_wrap.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._lbl_avatar = QLabel("J", self._avatar_wrap)
+        self._lbl_avatar.setGeometry(0, 0, 34, 34)
+        self._lbl_avatar.setAlignment(Qt.AlignCenter)
+        self._lbl_avatar.setStyleSheet(
+            f"background-color: {COLORS['accent_soft']}; color: {COLORS['accent']}; "
+            f"border: 1px solid {COLORS['accent']}; border-radius: 17px; "
+            "font-size: 14px; font-weight: 800;"
+        )
+        self._lbl_db_error_dot = QLabel("", self._avatar_wrap)
+        self._lbl_db_error_dot.setGeometry(25, 0, 10, 10)
+        self._lbl_db_error_dot.setStyleSheet(
+            f"background-color: {COLORS['danger']}; border: 2px solid {COLORS['bg_surface']}; "
+            "border-radius: 5px;"
+        )
+        self._lbl_db_error_dot.hide()
+        u_lay.addWidget(self._avatar_wrap, alignment=Qt.AlignVCenter)
+
+        self._user_text_wrap = QWidget(self.btn_user_menu)
+        self._user_text_wrap.setAttribute(Qt.WA_TransparentForMouseEvents)
+        ut_lay = QVBoxLayout(self._user_text_wrap)
+        ut_lay.setContentsMargins(0, 0, 0, 0)
+        ut_lay.setSpacing(1)
+        self._lbl_user_name = QLabel(self._user_name, self._user_text_wrap)
+        self._lbl_user_name.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; "
+            "border: none; background: transparent;"
+        )
+        self._lbl_user_role = QLabel("Invitado", self._user_text_wrap)
+        self._lbl_user_role.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 12px; "
+            "border: none; background: transparent;"
+        )
+        ut_lay.addWidget(self._lbl_user_name)
+        ut_lay.addWidget(self._lbl_user_role)
+        u_lay.addWidget(self._user_text_wrap, stretch=1)
+
+        root.addWidget(self.btn_user_menu)
+        self._refresh_nav_styles()
+
+    def _open_user_popup_menu(self) -> None:
+        menu = QMenu(self)
+        act_switch = QAction(
+            render_svg_icon(SVG_ICONS["user"], "#E5E7EB", 18),
+            "Cambiar cuenta",
+            menu,
+        )
+        act_switch.triggered.connect(self.profile_requested.emit)
+        menu.addAction(act_switch)
+
+        menu.addSeparator()
+
+        act_logout = QAction(
+            render_svg_icon(SVG_ICONS["logout"], COLORS["danger"], 18),
+            "Cerrar sesión",
+            menu,
+        )
+        act_logout.triggered.connect(self.logout_requested.emit)
+        menu.addAction(act_logout)
+
+        menu_size = menu.sizeHint()
+        if self._collapsed:
+            pos = self.btn_user_menu.mapToGlobal(
+                QPoint(self.btn_user_menu.width() + 6, self.btn_user_menu.height() - menu_size.height())
+            )
+        else:
+            pos = self.btn_user_menu.mapToGlobal(QPoint(0, -menu_size.height() - 6))
+        menu.exec(pos)
+
+    def toggle_collapsed(self) -> None:
+        self.set_collapsed(not self._collapsed, animate=True)
+
+    def set_collapsed(self, collapsed: bool, *, animate: bool = True) -> None:
+        target_state = bool(collapsed)
+        if target_state == self._collapsed:
+            return
+        self._collapsed = target_state
+        target_w = self.COLLAPSED_WIDTH if self._collapsed else self.EXPANDED_WIDTH
+
+        self._brand_wrap.setVisible(not self._collapsed)
+        for hdr in self._group_headers:
+            hdr.setVisible(not self._collapsed)
+        self._user_text_wrap.setVisible(not self._collapsed)
+        self.btn_toggle_collapse.setToolTip(
+            "Expandir menú" if self._collapsed else "Colapsar menú"
+        )
+        self._refresh_nav_styles()
+        self._update_user_tooltip()
+
+        if self._anim_group is not None:
+            self._anim_group.stop()
+
+        if animate:
+            anim_min = QPropertyAnimation(self, b"minimumWidth", self)
+            anim_min.setDuration(180)
+            anim_min.setStartValue(self.width())
+            anim_min.setEndValue(target_w)
+            anim_min.setEasingCurve(QEasingCurve.InOutCubic)
+
+            anim_max = QPropertyAnimation(self, b"maximumWidth", self)
+            anim_max.setDuration(180)
+            anim_max.setStartValue(self.width())
+            anim_max.setEndValue(target_w)
+            anim_max.setEasingCurve(QEasingCurve.InOutCubic)
+
+            group = QParallelAnimationGroup(self)
+            group.addAnimation(anim_min)
+            group.addAnimation(anim_max)
+            self._anim_group = group
+            group.start()
+        else:
+            self.setMinimumWidth(target_w)
+            self.setMaximumWidth(target_w)
+
+        self.collapsed_changed.emit(self._collapsed)
+
+    def set_active_nav(self, key: str) -> None:
+        alias_map = {
+            "consoles": "home",
+            "games": "home",
+            "retroarch": "home",
+            "profiles": "configs",
+            "calibrate": "configs",
+            "diagnostics": "settings",
+        }
+        resolved = alias_map.get(key, key)
+        if resolved in self.nav_buttons:
+            self._active_key = resolved
+        self._refresh_nav_styles()
+
+    def _refresh_nav_styles(self) -> None:
+        for key, btn in self.nav_buttons.items():
+            label, icon_key = self._btn_meta[key]
+            active = key == self._active_key
+            btn.setChecked(active)
+            icon_color = COLORS["accent"] if active else "#9CA3AF"
+            btn.setIcon(render_svg_icon(SVG_ICONS[icon_key], icon_color, 20))
+            btn.setToolTip(label)
+
+            if self._collapsed:
+                btn.setText("")
+                align_css = "text-align: center; padding: 0px;"
+            else:
+                btn.setText(f"  {label}")
+                align_css = "text-align: left; padding: 0px 12px;"
+
+            if active:
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {COLORS['accent_soft']}; "
+                    f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
+                    f"border-radius: 10px; font-size: 15px; font-weight: 700; "
+                    f"min-height: 44px; {align_css} }} "
+                    f"QPushButton:hover {{ background-color: rgba(10, 132, 255, 0.22); }} "
+                    f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton { background-color: transparent; "
+                    f"color: {COLORS['text_secondary']}; border: 2px solid transparent; "
+                    f"border-radius: 10px; font-size: 15px; font-weight: 600; "
+                    f"min-height: 44px; {align_css} }} "
+                    f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; "
+                    f"color: {COLORS['text_primary']}; }} "
+                    f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+                )
+
+    def set_active_user_display(self, display_name: str, *, is_guest: bool = False) -> None:
+        self._user_name = (display_name or "Jugador").strip()
+        self._user_is_guest = bool(is_guest)
+        self._lbl_user_name.setText(self._user_name)
+        self._lbl_user_role.setText("Invitado" if self._user_is_guest else "Cuenta activa")
+        initial = self._user_name[0].upper() if self._user_name else "J"
+        self._lbl_avatar.setText(initial)
+        self._update_user_tooltip()
+
+    def set_database_status(self, status: object) -> None:
+        """Oculta el motor de BD en la vista normal; muestra punto rojo SOLO si falla la conexión."""
+        failed = False
+        err_msg = ""
+        if status is not None:
+            connected = getattr(status, "connected", True)
+            ok_flag = getattr(status, "ok", True)
+            raw_err = str(
+                getattr(status, "error", "")
+                or getattr(status, "error_message", "")
+                or ""
+            ).strip()
+            if (connected is False) or (ok_flag is False) or bool(raw_err):
+                failed = True
+                err_msg = raw_err or "Error de conexión con la base de datos"
+        self._db_error_msg = err_msg if failed else ""
+        self._lbl_db_error_dot.setVisible(failed)
+        self._update_user_tooltip()
+
+    def _update_user_tooltip(self) -> None:
+        role = "Invitado" if self._user_is_guest else "Cuenta registrada"
+        tip = f"{self._user_name} ({role}) · Haz clic para cambiar cuenta o cerrar sesión"
+        if self._db_error_msg:
+            tip += f"\nAlerta de base de datos: {self._db_error_msg}"
+        self.btn_user_menu.setToolTip(tip)
 
 
 @dataclass(frozen=True)
@@ -215,13 +613,13 @@ class MainWindow(QMainWindow):
         self.overlay.recalibrate_button_requested.connect(self._on_quick_recalibrate_button)
         self.overlay.no_gestures_requested.connect(self._on_overlay_no_gestures)
 
-        # Layout raíz: Sidebar izquierdo fijo (230px) + QStackedWidget derecho
+        # Layout raíz: Sidebar izquierdo colapsable (232 px <-> 68 px) + QStackedWidget derecho
         central = QWidget(self)
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self.sidebar = SidebarNav(central)
+        self.sidebar = _CollapsibleSidebarNav(central)
         self.sidebar.nav_requested.connect(self._navigate)
         self.sidebar.profile_requested.connect(lambda: self.open_login_dialog(allow_cancel=True))
         self.sidebar.logout_requested.connect(lambda: self.logout_current_user(confirm=True, prompt_login=True))
@@ -233,7 +631,6 @@ class MainWindow(QMainWindow):
             library=self.library,
             parent=self.stack,
         )
-        self.consoles_view = ConsolesView(parent=self.stack)
         self.library_view = LibraryView(library=self.library, parent=self.stack)
         self.games_view = GamesView(
             score_store=self.score_store,
@@ -262,10 +659,11 @@ class MainWindow(QMainWindow):
         self.settings_view = SettingsView(parent=self.stack)
         self.diagnostics_view = DiagnosticsView(parent=self.stack)
 
+        idx_home = self.stack.addWidget(self.home_view)
         idx_profiles = self.stack.addWidget(self.profiles_view)
         self._page_indices = {
-            "home": self.stack.addWidget(self.home_view),
-            "consoles": self.stack.addWidget(self.consoles_view),
+            "home": idx_home,
+            "consoles": idx_home,  # Fusionado en Inicio (B3.2)
             "library": self.stack.addWidget(self.library_view),
             "games": self.stack.addWidget(self.games_view),
             "retroarch": self.stack.addWidget(self.retroarch_view),
@@ -300,12 +698,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _wire_signals(self) -> None:
-        # Inicio / Consolas / Biblioteca / Favoritos
+        # Inicio / Biblioteca / Favoritos
         self.home_view.open_console_requested.connect(self.open_console)
         self.home_view.open_game_requested.connect(self._open_game_in_console)
         self.home_view.favorite_toggled.connect(self._on_favorite_toggled)
-
-        self.consoles_view.open_console_requested.connect(self.open_console)
 
         self.library_view.open_game_requested.connect(self._open_game_in_console)
         self.library_view.favorite_toggled.connect(self._on_favorite_toggled)
@@ -317,7 +713,7 @@ class MainWindow(QMainWindow):
         self.games_view.play_game_requested.connect(self._on_play_game_requested)
         self.games_view.smart_play_requested.connect(self._on_smart_minigame_play)
         self.games_view.open_console_requested.connect(self.open_console)
-        self.games_view.back_to_consoles_requested.connect(lambda: self._navigate("consoles"))
+        self.games_view.back_to_consoles_requested.connect(lambda: self._navigate("home"))
         self.games_view.create_general_requested.connect(self._open_general_calibration)
         self.games_view.run_pretest_requested.connect(self._on_manual_pretest_requested)
         self.games_view.calibrate_new_requested.connect(
@@ -333,7 +729,7 @@ class MainWindow(QMainWindow):
         # Consolas Retro
         self.retroarch_view.launch_rom_requested.connect(self._on_launch_rom_requested)
         self.retroarch_view.console_switch_requested.connect(self.open_console)
-        self.retroarch_view.back_to_consoles_requested.connect(lambda: self._navigate("consoles"))
+        self.retroarch_view.back_to_consoles_requested.connect(lambda: self._navigate("home"))
         self.retroarch_view.create_general_requested.connect(self._open_general_calibration)
         self.retroarch_view.calibrate_console_requested.connect(
             lambda cid: self._open_full_calibration("", console_id=cid)
@@ -506,14 +902,12 @@ class MainWindow(QMainWindow):
         st = self.retroarch_view.current_status
         roms = self.retroarch_view.roms_by_console
         self.home_view.update_retroarch_summary(st, roms)
-        self.consoles_view.update_roms(roms)
         self.library_view.update_roms(roms)
         self.games_view.update_retroarch_summary(st, roms)
         self.favorites_view.update_roms(roms)
 
     def _on_retroarch_status_updated(self, status, roms_by_console) -> None:
         self.home_view.update_retroarch_summary(status, roms_by_console)
-        self.consoles_view.update_roms(roms_by_console)
         self.library_view.update_roms(roms_by_console)
         self.games_view.update_retroarch_summary(status, roms_by_console)
         self.favorites_view.update_roms(roms_by_console)
@@ -797,9 +1191,6 @@ class MainWindow(QMainWindow):
         self.home_view.set_console_general_status(
             status_map, gesture_labels_by_console=gesture_labels_by_console
         )
-        self.consoles_view.set_console_general_status(
-            status_map, gesture_labels_by_console=gesture_labels_by_console
-        )
         self.games_view.set_console_general_status(status_map)
         self.retroarch_view.set_console_general_status(status_map)
         self._refresh_diagnostics_storage_summary()
@@ -866,6 +1257,8 @@ class MainWindow(QMainWindow):
         self.calibration_view.start_general_mode(console_id)
 
     def _navigate(self, key: str, *, keep_camera_active: bool = False) -> None:
+        if key == "consoles":
+            key = "home"
         if key not in self._page_indices:
             return
         cur_idx = self.stack.currentIndex()
@@ -899,8 +1292,6 @@ class MainWindow(QMainWindow):
             self._refresh_console_general_indicators()
             self._refresh_retroarch_summaries()
             self.home_view.refresh_favorites()
-        elif key == "consoles":
-            self._refresh_console_general_indicators()
         elif key == "library":
             self.library_view.refresh()
         elif key == "favs":

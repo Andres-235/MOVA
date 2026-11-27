@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -50,27 +51,36 @@ class SettingsView(QWidget):
         root.setContentsMargins(32, 28, 32, 32)
         root.setSpacing(14)
 
-        lbl_h = QLabel("Ajustes", content)
-        lbl_h.setProperty("role", "hero")
-        root.addWidget(lbl_h)
+        center_row = QHBoxLayout()
+        center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.setSpacing(0)
+        center_row.addStretch(1)
 
         container = QWidget(content)
         self._container = container
-        container.setMaximumWidth(680)
+        container.setMaximumWidth(1040)
+        container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         cv = QVBoxLayout(container)
         cv.setContentsMargins(0, 0, 0, 0)
         cv.setSpacing(16)
+
+        lbl_h = QLabel("Ajustes", container)
+        lbl_h.setProperty("role", "hero")
+        cv.addWidget(lbl_h)
 
         # --- Reconocimiento ---
         cv.addWidget(self._section_label("Reconocimiento"))
         rec_panel = QFrame(container)
         rec_panel.setProperty("panel", True)
         rv = QVBoxLayout(rec_panel)
-        rv.setContentsMargins(18, 8, 18, 8)
+        rv.setContentsMargins(20, 10, 20, 12)
         rv.setSpacing(0)
 
         # Fila sensibilidad general
-        sens_row = QHBoxLayout()
+        sens_widget = QWidget(rec_panel)
+        sens_widget.setProperty("optionRow", True)
+        sens_widget.setMinimumHeight(44)
+        sens_row = QHBoxLayout(sens_widget)
         sens_row.setContentsMargins(0, 10, 0, 10)
         s_txt = QVBoxLayout()
         s_txt.setSpacing(2)
@@ -81,31 +91,18 @@ class SettingsView(QWidget):
         self.slider_sens = QSlider(Qt.Horizontal)
         self.slider_sens.setRange(20, 90)
         self.slider_sens.setValue(55)
-        self.slider_sens.setFixedWidth(160)
+        self.slider_sens.setFixedWidth(180)
         self.slider_sens.valueChanged.connect(self._on_sens_changed)
         sens_row.addWidget(self.slider_sens)
 
         self.lbl_sens_val = QLabel("55%")
-        self.lbl_sens_val.setFixedWidth(42)
+        self.lbl_sens_val.setFixedWidth(46)
         self.lbl_sens_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.lbl_sens_val.setStyleSheet(
-            f"color: {COLORS['accent']}; font-weight: 700; font-size: 13px;"
+            f"color: {COLORS['accent']}; font-weight: 700; font-size: 14px;"
         )
         sens_row.addWidget(self.lbl_sens_val)
-        rv.addLayout(sens_row)
-        rv.addWidget(self._divider())
-
-        self.chk_laptop_mode = QCheckBox("")
-        self.chk_laptop_mode.setChecked(True)
-        self.chk_laptop_mode.setCursor(Qt.PointingHandCursor)
-        self.chk_laptop_mode.toggled.connect(self.laptop_mode_toggled.emit)
-        rv.addWidget(
-            self._switch_row(
-                "Modo cámara portátil",
-                "Nitidez mínima 5,0 para webcams integradas (desmarcar = modo estricto HD 25,0)",
-                self.chk_laptop_mode,
-            )
-        )
+        rv.addWidget(sens_widget)
         rv.addWidget(self._divider())
 
         self.chk_no_gestures = QCheckBox("")
@@ -119,6 +116,54 @@ class SettingsView(QWidget):
                 self.chk_no_gestures,
             )
         )
+        rv.addWidget(self._divider())
+
+        # Subbloque plegable: Opciones avanzadas de cámara
+        self.btn_toggle_advanced = QPushButton("▸  Opciones avanzadas", rec_panel)
+        self.btn_toggle_advanced.setProperty("actionBtn", True)
+        self.btn_toggle_advanced.setCheckable(True)
+        self.btn_toggle_advanced.setChecked(False)
+        self.btn_toggle_advanced.setCursor(Qt.PointingHandCursor)
+        self.btn_toggle_advanced.setStyleSheet(
+            "QPushButton { background-color: transparent; "
+            f"color: {COLORS['text_secondary']}; border: 2px solid transparent; "
+            "border-radius: 8px; text-align: left; padding: 8px 4px; "
+            "font-size: 14px; font-weight: 700; min-height: 44px; } "
+            f"QPushButton:hover {{ color: {COLORS['text_primary']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        self.btn_toggle_advanced.toggled.connect(self._on_advanced_toggled)
+        rv.addWidget(self.btn_toggle_advanced)
+
+        self._advanced_box = QFrame(rec_panel)
+        self._advanced_box.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
+        )
+        adv_lay = QVBoxLayout(self._advanced_box)
+        adv_lay.setContentsMargins(16, 12, 16, 12)
+        adv_lay.setSpacing(6)
+
+        adv_explain = self._row_desc(
+            "Ajusta qué tan estricta es la comprobación de nitidez de tu cámara. "
+            "Déjalo activado si usas la cámara integrada de tu portátil; desactívalo solo "
+            "si usas una webcam externa HD bien iluminada."
+        )
+        adv_lay.addWidget(adv_explain)
+
+        self.chk_laptop_mode = QCheckBox("")
+        self.chk_laptop_mode.setChecked(True)
+        self.chk_laptop_mode.setCursor(Qt.PointingHandCursor)
+        self.chk_laptop_mode.toggled.connect(self.laptop_mode_toggled.emit)
+        adv_lay.addWidget(
+            self._switch_row(
+                "Modo cámara portátil",
+                "Nitidez mínima 5,0 para webcams integradas (desmarcar = modo estricto HD 25,0)",
+                self.chk_laptop_mode,
+            )
+        )
+        self._advanced_box.hide()
+        rv.addWidget(self._advanced_box)
         cv.addWidget(rec_panel)
 
         # --- Privacidad ---
@@ -126,7 +171,7 @@ class SettingsView(QWidget):
         priv_panel = QFrame(container)
         priv_panel.setProperty("panel", True)
         pv = QVBoxLayout(priv_panel)
-        pv.setContentsMargins(18, 8, 18, 8)
+        pv.setContentsMargins(20, 10, 20, 10)
         pv.setSpacing(0)
 
         self.chk_stats = QCheckBox("")
@@ -168,70 +213,77 @@ class SettingsView(QWidget):
         )
         cv.addWidget(priv_panel)
 
-        # --- Cuenta ---
+        # --- Cuenta (sin botones duplicados de Cambiar cuenta / Cerrar sesión, que viven en el menú lateral) ---
         cv.addWidget(self._section_label("Cuenta"))
         acc_panel = QFrame(container)
         acc_panel.setProperty("panel", True)
         av = QVBoxLayout(acc_panel)
-        av.setContentsMargins(18, 10, 18, 10)
-        av.setSpacing(10)
+        av.setContentsMargins(20, 14, 20, 14)
+        av.setSpacing(8)
 
-        acc_row = QHBoxLayout()
+        acc_row_w = QWidget(acc_panel)
+        acc_row_w.setProperty("optionRow", True)
+        acc_row_w.setMinimumHeight(44)
+        acc_row = QHBoxLayout(acc_row_w)
+        acc_row.setContentsMargins(0, 0, 0, 0)
         acc_txt = QVBoxLayout()
-        acc_txt.setSpacing(2)
+        acc_txt.setSpacing(3)
         self.lbl_account_name = self._row_title("Jugador principal")
         acc_txt.addWidget(self.lbl_account_name)
         self.lbl_account_meta = self._row_desc("Modo invitado · datos locales en este equipo")
         acc_txt.addWidget(self.lbl_account_meta)
+        acc_txt.addWidget(
+            self._row_desc(
+                "Para cambiar de cuenta o cerrar sesión, haz clic en tu perfil en la parte inferior del menú lateral."
+            )
+        )
         acc_row.addLayout(acc_txt, stretch=1)
-
-        btn_switch = QPushButton("Cambiar cuenta")
-        btn_switch.setProperty("variant", "ghost")
-        btn_switch.setCursor(Qt.PointingHandCursor)
-        btn_switch.clicked.connect(self.change_account_requested.emit)
-        acc_row.addWidget(btn_switch)
-
-        self.btn_logout = QPushButton("Cerrar sesión")
-        self.btn_logout.setProperty("variant", "danger")
-        self.btn_logout.setCursor(Qt.PointingHandCursor)
-        self.btn_logout.clicked.connect(self.logout_requested.emit)
-        acc_row.addWidget(self.btn_logout)
 
         self.btn_delete_account = QPushButton("Eliminar cuenta")
         self.btn_delete_account.setProperty("variant", "danger")
+        self.btn_delete_account.setProperty("actionBtn", True)
         self.btn_delete_account.setCursor(Qt.PointingHandCursor)
         self.btn_delete_account.clicked.connect(self.delete_account_requested.emit)
-        acc_row.addWidget(self.btn_delete_account)
-        av.addLayout(acc_row)
+        acc_row.addWidget(self.btn_delete_account, alignment=Qt.AlignVCenter)
+        av.addWidget(acc_row_w)
         cv.addWidget(acc_panel)
 
-        # --- Diagnóstico ---
+        # --- Diagnóstico (único lugar con estado de motor PostgreSQL / SQLite) ---
         cv.addWidget(self._section_label("Diagnóstico"))
         diag_panel = QFrame(container)
         diag_panel.setProperty("panel", True)
         dv = QHBoxLayout(diag_panel)
-        dv.setContentsMargins(18, 14, 18, 14)
+        dv.setContentsMargins(20, 14, 20, 14)
 
         d_txt = QVBoxLayout()
         d_txt.setSpacing(2)
         d_txt.addWidget(self._row_title("Estado del sistema"))
         d_txt.addWidget(
-            self._row_desc("Cámara, base de datos PostgreSQL/SQLite y probador de gestos en vivo")
+            self._row_desc("Cámara, motor de base de datos PostgreSQL / SQLite y probador de gestos en vivo")
         )
         dv.addLayout(d_txt, stretch=1)
 
         self.btn_open_diag = QPushButton("Abrir diagnóstico")
         self.btn_open_diag.setProperty("variant", "ghost")
+        self.btn_open_diag.setProperty("actionBtn", True)
         self.btn_open_diag.setCursor(Qt.PointingHandCursor)
         self.btn_open_diag.clicked.connect(self.open_diagnostics_requested.emit)
-        dv.addWidget(self.btn_open_diag)
+        dv.addWidget(self.btn_open_diag, alignment=Qt.AlignVCenter)
         cv.addWidget(diag_panel)
 
-        root.addWidget(container)
+        center_row.addWidget(container, stretch=1000)
+        center_row.addStretch(1)
+        root.addLayout(center_row)
         root.addStretch(1)
 
         scroll.setWidget(content)
         outer.addWidget(scroll)
+
+    def _on_advanced_toggled(self, expanded: bool) -> None:
+        self._advanced_box.setVisible(bool(expanded))
+        self.btn_toggle_advanced.setText(
+            "▾  Opciones avanzadas" if expanded else "▸  Opciones avanzadas"
+        )
 
     def _section_label(self, text: str) -> QLabel:
         lbl = QLabel(text)
@@ -241,14 +293,14 @@ class SettingsView(QWidget):
     def _row_title(self, text: str) -> QLabel:
         lbl = QLabel(text)
         lbl.setStyleSheet(
-            f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 600; border: none;"
+            f"color: {COLORS['text_primary']}; font-size: 15px; font-weight: 600; border: none;"
         )
         return lbl
 
     def _row_desc(self, text: str) -> QLabel:
         lbl = QLabel(text)
         lbl.setWordWrap(True)
-        lbl.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12.5px; border: none;")
+        lbl.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px; border: none;")
         return lbl
 
     def _divider(self) -> QFrame:
@@ -259,6 +311,8 @@ class SettingsView(QWidget):
 
     def _switch_row(self, title: str, desc: str, chk: QCheckBox) -> QWidget:
         w = QWidget(self._container)
+        w.setProperty("optionRow", True)
+        w.setMinimumHeight(44)
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 10, 0, 10)
         v = QVBoxLayout()
@@ -266,7 +320,7 @@ class SettingsView(QWidget):
         v.addWidget(self._row_title(title))
         v.addWidget(self._row_desc(desc))
         h.addLayout(v, stretch=1)
-        h.addWidget(chk)
+        h.addWidget(chk, alignment=Qt.AlignVCenter)
         return w
 
     def _on_sens_changed(self, value: int) -> None:
