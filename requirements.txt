@@ -1,0 +1,11 @@
+# MOVA — Fases 1–6 (Núcleo de Reconocimiento + UI PySide6 + Minijuegos + RetroArch + PostgreSQL)
+# Todas las dependencias son de licencia abierta (R1.11).
+mediapipe>=0.10.30
+opencv-python>=4.10.0
+numpy>=2.0.0
+PySide6-Essentials>=6.7.0
+psycopg[binary]>=3.2.0
+python-dotenv>=1.0.0
+pytest>=8.0.0
+# Opcional solo para empaquetar ejecutable de escritorio (python build_exe.py):
+# pyinstaller>=6.10.0

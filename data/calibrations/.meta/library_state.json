@@ -1,0 +1,53 @@
+{
+  "general_configs": {
+    "prototipo": "Configuración General C",
+    "atari2600": "Configuración General"
+  },
+  "game_configs": {
+    "prototipo": {
+      "pong": [
+        "Configuración General C",
+        "config5"
+      ],
+      "sokoban": [
+        "Configuración General C",
+        "config5"
+      ],
+      "tictactoe": [
+        "Configuración General C"
+      ],
+      "snake": [
+        "Configuración General C",
+        "config5"
+      ]
+    },
+    "atari2600": {
+      "rom:sheepitup_ntsc": [
+        "Configuración General"
+      ]
+    }
+  },
+  "game_titles": {
+    "prototipo:pong": "pong",
+    "prototipo:sokoban": "sokoban",
+    "prototipo:tictactoe": "tictactoe",
+    "prototipo:snake": "La culebrita (Snake)",
+    "atari2600:rom:sheepitup_ntsc": "rom:sheepitup_ntsc"
+  },
+  "last_config_by_game": {
+    "prototipo:pong": "config5",
+    "prototipo:sokoban": "Configuración General C",
+    "prototipo:tictactoe": "Configuración General C",
+    "prototipo:snake": "Configuración General C",
+    "atari2600:rom:sheepitup_ntsc": "Configuración General"
+  },
+  "favorites": {
+    "prototipo": [
+      "snake",
+      "pong"
+    ],
+    "atari2600": [
+      "rom:sheepitup_ntsc"
+    ]
+  }
+}

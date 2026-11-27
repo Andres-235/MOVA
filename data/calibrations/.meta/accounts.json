@@ -1,0 +1,7 @@
+{
+  "active_account": "default",
+  "accounts": {
+    "default": "Jugador principal",
+    "carlos123": "Carlos"
+  }
+}

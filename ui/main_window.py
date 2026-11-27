@@ -1,0 +1,2074 @@
+"""Ventana principal de MOVA (PySide6 — Rediseño fiel a design_reference.html + backend real).
+
+Coordina:
+- Navegación lateral izquierda fija de 230 px (`SidebarNav`) con 8 vistas:
+  Inicio, Consolas, Biblioteca, Configuraciones, Favoritos, Estadísticas, Activaciones y Ajustes
+  (+ subvistas Juegos / Consolas Retro / Calibración / Diagnóstico).
+- Persistencia de sesión para cuentas registradas vs. modo Invitado sin persistencia automática.
+- Sesión única persistente de cámara (`VisionService`) sin reaperturas innecesarias.
+- Botón único inteligente `▶ Jugar` en Juegos y Consolas Retro:
+  con «Jugar sin gestos» lanza directo en teclado; sin marcar lanza directo `PreTestDialog`
+  con la configuración elegida en el combo (sin diálogos intermedios).
+- Señales reales de `VisionService` hacia `DiagnosticsView`, `ActivationsView`, `CalibrationView`,
+  `PreTestDialog` y `FloatingCameraOverlay`.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QInputDialog,
+    QMainWindow,
+    QMessageBox,
+    QStackedWidget,
+    QWidget,
+)
+
+from catalog.catalogo import ALL_CONSOLE_IDS
+from catalog.consolas import CONTROL_PROTOTIPO, get_controller_profile
+from core.paths import get_app_root
+from core.platform import EnvironmentReport, PlatformRequirements, run_environment_check
+from database.connection import DatabaseManager
+from database.repository import MovaRepository, UserRecord
+from emulator.launcher import RetroArchLauncher
+from emulator.retroarch import CONSOLE_EMULATOR_SPECS, RetroArchManager
+from games import MINIGAME_CATALOG, ScoreStore
+from games.host_widget import GameHostWindow
+from input.manager import ActionState, get_foreground_window_pid
+from recognition.interfaces import FaceObservation
+from recognition.library import AccountRegistry, ConfigurationLibrary
+from recognition.storage import (
+    DEFAULT_CALIBRATIONS_DIR,
+    CalibrationProfile,
+    is_profile_feature_compatible,
+    list_calibrations,
+    load_calibration,
+    next_version_name,
+    save_calibration,
+    update_sensitivity_in_file,
+)
+from ui.activations_view import ActivationsView
+from ui.auth.login_dialog import LoginDialog
+from ui.calibration_view import CalibrationView
+from ui.consoles_view import ConsolesView
+from ui.diagnostics_view import DiagnosticsView
+from ui.favorites_view import FavoritesView
+from ui.floating_overlay import FloatingCameraOverlay
+from ui.games_view import GamesView
+from ui.home.sidebar import SidebarNav
+from ui.home_view import HomeView
+from ui.library_view import LibraryView
+from ui.play_config_dialog import TemporaryConfigPostDialog
+from ui.pretest.controller import AttemptCounterStore
+from ui.pretest.dialog import PreTestDialog
+from ui.profiles_view import ProfilesView
+from ui.retroarch_view import RetroArchView
+from ui.settings_view import SettingsView
+from ui.stats_view import StatsView
+from ui.theme.layout import LAYOUT, load_app_icon
+from ui.vision_service import VisionService
+
+
+@dataclass(frozen=True)
+class _PendingPlayContext:
+    """Contexto temporal cuando el jugador elige crear una config nueva o temporal al pulsar Jugar."""
+
+    console_id: str
+    game_id: str
+    game_title: str
+    rom_path: Optional[Path] = None
+
+
+class MainWindow(QMainWindow):
+    """Ventana principal de escritorio de MOVA con sidebar izquierdo fijo y vistas integradas."""
+
+    def __init__(
+        self,
+        calibrations_dir: Path = DEFAULT_CALIBRATIONS_DIR,
+        camera_index: int = 0,
+        fps: int = 20,
+        run_startup_check: bool = True,
+        probe_camera_on_startup: bool = True,
+        vision_service: Optional[VisionService] = None,
+        score_store: Optional[ScoreStore] = None,
+        retroarch_manager: Optional[RetroArchManager] = None,
+        db_manager: Optional[DatabaseManager] = None,
+        repository: Optional[MovaRepository] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._base_calibrations_dir = Path(calibrations_dir)
+        self._owns_db_manager = db_manager is None and repository is None
+        if repository is not None:
+            self.repository = repository
+            self.db_manager = repository.db
+        else:
+            is_default_workspace = (
+                self._base_calibrations_dir.resolve() == DEFAULT_CALIBRATIONS_DIR.resolve()
+            )
+            default_sqlite = (
+                get_app_root() / "data" / "mova_local.db"
+                if is_default_workspace
+                else (self._base_calibrations_dir.parent / "mova_local.db")
+            )
+            if db_manager is not None:
+                self.db_manager = db_manager
+            elif is_default_workspace:
+                self.db_manager = DatabaseManager(sqlite_path=default_sqlite)
+            else:
+                self.db_manager = DatabaseManager(
+                    database_url="",
+                    sqlite_path=default_sqlite,
+                    load_env=False,
+                )
+            self.repository = MovaRepository(self.db_manager)
+
+        default_user = self.repository.ensure_default_guest()
+        remembered_user = self.repository.get_remembered_user()
+        self._active_user: UserRecord = remembered_user or default_user
+
+        self.account_registry = AccountRegistry(self._base_calibrations_dir)
+        if self._active_user.username != "default":
+            self._ensure_local_account_entry(self._active_user)
+            self._active_account = self.account_registry.set_active_account(
+                self._active_user.username
+            )
+        else:
+            self._active_account = self.account_registry.active_account()
+
+        self.calibrations_dir = self.account_registry.get_account_dir(
+            self._active_account.account_id
+        )
+        self.calibrations_dir.mkdir(parents=True, exist_ok=True)
+        self.library = ConfigurationLibrary(
+            self.calibrations_dir, account_id=self._active_account.account_id
+        )
+        self.repository.materialize_db_profiles_to_json(
+            self._active_user.id, self.calibrations_dir
+        )
+        self.repository.sync_json_directory_to_db(
+            self._active_user.id, self.calibrations_dir
+        )
+
+        self.camera_index = camera_index
+        self.score_store = score_store or ScoreStore()
+        self.vision = vision_service or VisionService(camera_index=camera_index, fps=fps)
+        self.retroarch_manager = retroarch_manager or RetroArchManager()
+        self.attempt_counters = AttemptCounterStore(
+            storage_path=self.library.attempt_counters_path
+        )
+
+        self._no_gestures_mode: bool = False
+        self._stats_enabled: bool = self.repository.get_app_setting("stats_enabled", "1") != "0"
+        self._telemetry_enabled: bool = self.repository.get_app_setting("telemetry_enabled", "0") == "1"
+        self._active_profile: Optional[CalibrationProfile] = None
+        self._active_profile_path: Optional[Path] = None
+        self._active_path_by_console: dict[str, Path] = {}
+        self._pretest_verified_for_next_launch: bool = False
+        self._env_report: Optional[EnvironmentReport] = None
+        self._camera_error_active: bool = False
+
+        self._active_game_window: Optional[GameHostWindow] = None
+        self._minigame_with_gestures: bool = False
+        self._active_minigame_id: str = ""
+        self._active_minigame_title: str = ""
+        self._diagnostics_tester_active: bool = False
+        self._activations_monitor_active: bool = False
+        self._retroarch_launcher: Optional[RetroArchLauncher] = None
+        self._retroarch_session_with_gestures: bool = False
+        self._retroarch_session_title: str = ""
+        self._retroarch_session_console: str = ""
+        self._retroarch_session_game_id: str = ""
+        self._last_live_state: Optional[ActionState] = None
+
+        self._pending_play: Optional[_PendingPlayContext] = None
+        self._current_pretest_ctx: Optional[_PendingPlayContext] = None
+        self._pending_new_version_ctx: Optional[_PendingPlayContext] = None
+        self._active_temp_session: Optional[tuple[CalibrationProfile, str, str, str]] = None
+
+        self._retroarch_poll_timer = QTimer(self)
+        self._retroarch_poll_timer.setInterval(50)
+        self._retroarch_poll_timer.timeout.connect(self._poll_retroarch_session)
+
+        self._minigame_focus_timer = QTimer(self)
+        self._minigame_focus_timer.setInterval(50)
+        self._minigame_focus_timer.timeout.connect(self._poll_minigame_focus)
+
+        self.setWindowTitle("MOVA — Control Facial Accesible")
+        app_icon = load_app_icon()
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
+        self.resize(LAYOUT.main_width, LAYOUT.main_height)
+        self.setMinimumSize(LAYOUT.min_width, LAYOUT.min_height)
+        self.setWindowState(self.windowState() | Qt.WindowMaximized)
+
+        # Ventana flotante de cámara compartida entre prueba previa y partidas (R10.5)
+        self.overlay = FloatingCameraOverlay(initial_sensitivity=0.55)
+        self.overlay.sensitivity_changed.connect(self._on_sensitivity_changed)
+        self.overlay.recalibrate_button_requested.connect(self._on_quick_recalibrate_button)
+        self.overlay.no_gestures_requested.connect(self._on_overlay_no_gestures)
+
+        # Layout raíz: Sidebar izquierdo fijo (230px) + QStackedWidget derecho
+        central = QWidget(self)
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self.sidebar = SidebarNav(central)
+        self.sidebar.nav_requested.connect(self._navigate)
+        self.sidebar.profile_requested.connect(lambda: self.open_login_dialog(allow_cancel=True))
+        self.sidebar.logout_requested.connect(lambda: self.logout_current_user(confirm=True, prompt_login=True))
+        root.addWidget(self.sidebar)
+
+        self.stack = QStackedWidget(central)
+        self.home_view = HomeView(
+            score_store=self.score_store,
+            library=self.library,
+            parent=self.stack,
+        )
+        self.consoles_view = ConsolesView(parent=self.stack)
+        self.library_view = LibraryView(library=self.library, parent=self.stack)
+        self.games_view = GamesView(
+            score_store=self.score_store,
+            library=self.library,
+            parent=self.stack,
+        )
+        self.retroarch_view = RetroArchView(
+            manager=self.retroarch_manager,
+            calibrations_dir=self.calibrations_dir,
+            library=self.library,
+            parent=self.stack,
+        )
+        self.calibration_view = CalibrationView(
+            vision=self.vision,
+            calibrations_dir=self.calibrations_dir,
+            parent=self.stack,
+        )
+        self.profiles_view = ProfilesView(
+            calibrations_dir=self.calibrations_dir,
+            library=self.library,
+            parent=self.stack,
+        )
+        self.favorites_view = FavoritesView(library=self.library, parent=self.stack)
+        self.stats_view = StatsView(score_store=self.score_store, parent=self.stack)
+        self.activations_view = ActivationsView(parent=self.stack, library=self.library)
+        self.settings_view = SettingsView(parent=self.stack)
+        self.diagnostics_view = DiagnosticsView(parent=self.stack)
+
+        idx_profiles = self.stack.addWidget(self.profiles_view)
+        self._page_indices = {
+            "home": self.stack.addWidget(self.home_view),
+            "consoles": self.stack.addWidget(self.consoles_view),
+            "library": self.stack.addWidget(self.library_view),
+            "games": self.stack.addWidget(self.games_view),
+            "retroarch": self.stack.addWidget(self.retroarch_view),
+            "configs": idx_profiles,
+            "profiles": idx_profiles,  # Alias de compatibilidad
+            "calibrate": self.stack.addWidget(self.calibration_view),
+            "favs": self.stack.addWidget(self.favorites_view),
+            "stats": self.stack.addWidget(self.stats_view),
+            "activations": self.stack.addWidget(self.activations_view),
+            "settings": self.stack.addWidget(self.settings_view),
+            "diagnostics": self.stack.addWidget(self.diagnostics_view),
+        }
+        root.addWidget(self.stack, stretch=1)
+        self.setCentralWidget(central)
+
+        self._wire_signals()
+        self.sidebar.set_database_status(self.db_manager.status)
+        self.diagnostics_view.set_database_status(self.db_manager.status)
+        self._refresh_user_displays()
+        self._sync_db_scores_to_store(self._active_user)
+        self._sync_all_views_library()
+        self._refresh_retroarch_summaries()
+        self._refresh_console_general_indicators()
+        self._autoload_first_compatible_profile()
+        self._navigate("home")
+
+        if run_startup_check:
+            self.run_startup_diagnostic(probe_camera=probe_camera_on_startup)
+
+    # ------------------------------------------------------------------
+    # Conexión de señales
+    # ------------------------------------------------------------------
+
+    def _wire_signals(self) -> None:
+        # Inicio / Consolas / Biblioteca / Favoritos
+        self.home_view.open_console_requested.connect(self.open_console)
+        self.home_view.open_game_requested.connect(self._open_game_in_console)
+        self.home_view.favorite_toggled.connect(self._on_favorite_toggled)
+
+        self.consoles_view.open_console_requested.connect(self.open_console)
+
+        self.library_view.open_game_requested.connect(self._open_game_in_console)
+        self.library_view.favorite_toggled.connect(self._on_favorite_toggled)
+
+        self.favorites_view.open_game_requested.connect(self._open_game_in_console)
+        self.favorites_view.favorite_toggled.connect(self._on_favorite_toggled)
+
+        # Control cuadrado (Minijuegos)
+        self.games_view.play_game_requested.connect(self._on_play_game_requested)
+        self.games_view.smart_play_requested.connect(self._on_smart_minigame_play)
+        self.games_view.open_console_requested.connect(self.open_console)
+        self.games_view.back_to_consoles_requested.connect(lambda: self._navigate("consoles"))
+        self.games_view.create_general_requested.connect(self._open_general_calibration)
+        self.games_view.run_pretest_requested.connect(self._on_manual_pretest_requested)
+        self.games_view.calibrate_new_requested.connect(
+            lambda: self._open_full_calibration("", console_id="prototipo")
+        )
+        self.games_view.open_profiles_requested.connect(lambda: self._navigate("configs"))
+        self.games_view.recalibrate_single_requested.connect(self._on_quick_recalibrate_button)
+        self.games_view.sensitivity_changed.connect(self._on_sensitivity_changed)
+        self.games_view.no_gestures_toggled.connect(self.set_no_gestures_mode)
+        self.games_view.config_selected_requested.connect(self._on_profile_activated)
+        self.games_view.favorite_toggled.connect(self._on_favorite_toggled)
+
+        # Consolas Retro
+        self.retroarch_view.launch_rom_requested.connect(self._on_launch_rom_requested)
+        self.retroarch_view.console_switch_requested.connect(self.open_console)
+        self.retroarch_view.back_to_consoles_requested.connect(lambda: self._navigate("consoles"))
+        self.retroarch_view.create_general_requested.connect(self._open_general_calibration)
+        self.retroarch_view.calibrate_console_requested.connect(
+            lambda cid: self._open_full_calibration("", console_id=cid)
+        )
+        self.retroarch_view.stop_retroarch_requested.connect(self._stop_retroarch_session)
+        self.retroarch_view.status_updated.connect(self._on_retroarch_status_updated)
+        self.retroarch_view.no_gestures_toggled.connect(self.set_no_gestures_mode)
+        self.retroarch_view.favorite_toggled.connect(self._on_favorite_toggled)
+
+        # Calibración
+        self.calibration_view.calibration_completed.connect(self._on_calibration_completed)
+        self.calibration_view.temporary_calibration_completed.connect(
+            self._on_temporary_calibration_completed
+        )
+        self.calibration_view.single_button_recalibrated.connect(
+            self._on_single_button_recalibrated
+        )
+        self.calibration_view.single_button_new_version_created.connect(
+            self._on_single_button_new_version_created
+        )
+        self.calibration_view.laptop_mode_toggled.connect(self.set_laptop_camera_mode)
+        self.calibration_view.cancelled.connect(self._on_calibration_cancelled)
+
+        # Configuraciones
+        self.profiles_view.activate_profile_requested.connect(self._on_profile_activated_from_configs)
+        self.profiles_view.recalibrate_single_requested.connect(
+            self._on_recalibrate_single_button
+        )
+        self.profiles_view.recalibrate_full_requested.connect(
+            self._on_profiles_recal_full_requested
+        )
+        self.profiles_view.profile_deleted.connect(self._on_profile_deleted)
+        self.profiles_view.profile_renamed.connect(self._on_profile_renamed)
+
+        # Activaciones
+        self.activations_view.live_monitor_toggled.connect(self._on_activations_monitor_toggled)
+        self.activations_view.console_selected.connect(self._on_activations_console_selected)
+        self.activations_view.config_selected.connect(self._on_activations_config_selected)
+
+        # Ajustes
+        self.settings_view.sensitivity_changed.connect(self._on_sensitivity_changed)
+        self.settings_view.laptop_mode_toggled.connect(self.set_laptop_camera_mode)
+        self.settings_view.no_gestures_toggled.connect(self.set_no_gestures_mode)
+        self.settings_view.stats_setting_toggled.connect(self._on_stats_setting_toggled)
+        self.settings_view.telemetry_setting_toggled.connect(self._on_telemetry_setting_toggled)
+        self.settings_view.open_diagnostics_requested.connect(lambda: self._navigate("diagnostics"))
+        self.settings_view.change_account_requested.connect(
+            lambda: self.open_login_dialog(allow_cancel=True)
+        )
+        self.settings_view.logout_requested.connect(
+            lambda: self.logout_current_user(confirm=True, prompt_login=True)
+        )
+        self.settings_view.delete_account_requested.connect(self._on_delete_current_account)
+
+        # Diagnóstico
+        self.diagnostics_view.back_requested.connect(lambda: self._navigate("settings"))
+        self.diagnostics_view.recheck_requested.connect(
+            lambda: self.run_startup_diagnostic(probe_camera=True)
+        )
+        self.diagnostics_view.laptop_mode_toggled.connect(self.set_laptop_camera_mode)
+        self.diagnostics_view.live_tester_toggled.connect(
+            self._on_diagnostics_live_tester_toggled
+        )
+        self.diagnostics_view.sensitivity_changed.connect(self._on_sensitivity_changed)
+
+        # VisionService (sesión única compartida)
+        self.vision.quality_updated.connect(self.diagnostics_view.update_quality)
+        self.vision.observation_ready.connect(self._on_live_observation)
+        self.vision.action_state_updated.connect(self._on_live_action_state)
+        self.vision.camera_ready.connect(self._on_camera_ready)
+        self.vision.camera_error.connect(self._on_camera_error)
+
+    # ------------------------------------------------------------------
+    # Cuentas, sesiones persistentes vs. invitado y sincronización BD
+    # ------------------------------------------------------------------
+
+    @property
+    def active_user(self) -> UserRecord:
+        return self._active_user
+
+    def _ensure_local_account_entry(self, user: UserRecord) -> None:
+        if user.username == "default":
+            return
+        existing_ids = {a.account_id for a in self.account_registry.list_accounts()}
+        if user.username not in existing_ids:
+            data = self.account_registry._load_raw()
+            data["accounts"][user.username] = user.display_name
+            self.account_registry._save_raw(data)
+            self.account_registry.get_account_dir(user.username).mkdir(
+                parents=True, exist_ok=True
+            )
+
+    def _sync_db_scores_to_store(self, user: UserRecord) -> None:
+        try:
+            db_scores = self.repository.list_game_scores(user.id)
+            if not db_scores:
+                return
+            raw = self.score_store._load_raw()
+            prof = raw.setdefault("profiles", {}).setdefault(user.username, {})
+            changed = False
+            for rec in db_scores:
+                entry = prof.setdefault(
+                    rec.game_id,
+                    {"best_score": 0, "sessions_gestos": 0, "sessions_sin_gestos": 0},
+                )
+                if rec.high_score > int(entry.get("best_score", 0)):
+                    entry["best_score"] = int(rec.high_score)
+                    changed = True
+            if changed:
+                self.score_store._save_raw(raw)
+        except Exception:
+            pass
+
+    def _sync_db_assignments_to_library(self, user: UserRecord) -> None:
+        try:
+            for assign in self.repository.list_game_assignments(user.id):
+                if assign.profile_name:
+                    self.library.assign_config_to_game(
+                        assign.console,
+                        assign.game_id,
+                        assign.game_id,
+                        assign.profile_name,
+                        set_as_last=True,
+                    )
+        except Exception:
+            pass
+
+    def _sync_profile_to_db(self, profile: CalibrationProfile) -> None:
+        if profile.is_temporary or not profile.buttons:
+            return
+        try:
+            self.repository.upsert_calibration_profile(
+                user_id=self._active_user.id,
+                name=profile.name,
+                console=profile.console,
+                config_json=profile.to_dict(),
+                is_general=profile.is_general,
+            )
+        except Exception:
+            pass
+
+    def _sync_assignment_to_db(
+        self, console_id: str, game_id: str, config_name: str
+    ) -> None:
+        try:
+            self.repository.assign_game_profile_by_name(
+                self._active_user.id, console_id, game_id, config_name
+            )
+        except Exception:
+            pass
+
+    def _sync_all_views_library(self) -> None:
+        aid = self._active_account.account_id
+        self.home_view.set_library(self.library, account_id=aid)
+        self.library_view.set_library(self.library)
+        self.games_view.set_library(self.library, account_id=aid)
+        self.retroarch_view.set_library(self.library)
+        self.calibration_view.set_calibrations_dir(self.calibrations_dir)
+        self.profiles_view.set_library(self.library)
+        self.favorites_view.set_library(self.library)
+        self.activations_view.set_library(self.library)
+        self.stats_view.set_context(
+            aid,
+            repository=self.repository,
+            user=self._active_user,
+            stats_enabled=self._stats_enabled,
+        )
+
+    def _refresh_retroarch_summaries(self) -> None:
+        st = self.retroarch_view.current_status
+        roms = self.retroarch_view.roms_by_console
+        self.home_view.update_retroarch_summary(st, roms)
+        self.consoles_view.update_roms(roms)
+        self.library_view.update_roms(roms)
+        self.games_view.update_retroarch_summary(st, roms)
+        self.favorites_view.update_roms(roms)
+
+    def _on_retroarch_status_updated(self, status, roms_by_console) -> None:
+        self.home_view.update_retroarch_summary(status, roms_by_console)
+        self.consoles_view.update_roms(roms_by_console)
+        self.library_view.update_roms(roms_by_console)
+        self.games_view.update_retroarch_summary(status, roms_by_console)
+        self.favorites_view.update_roms(roms_by_console)
+
+    def _refresh_user_displays(self) -> None:
+        self.sidebar.set_active_user_display(
+            self._active_user.display_name,
+            is_guest=self._active_user.is_guest,
+        )
+        self.settings_view.set_active_user(self._active_user)
+        self._refresh_diagnostics_storage_summary()
+
+    def _refresh_diagnostics_storage_summary(self) -> None:
+        cfg_count = len(list_calibrations(self.calibrations_dir))
+        self.diagnostics_view.set_storage_summary(
+            account_name=self._active_user.display_name,
+            config_count=cfg_count,
+            stats_enabled=self._stats_enabled,
+            telemetry_enabled=self._telemetry_enabled,
+        )
+
+    def open_login_dialog(
+        self, allow_cancel: bool = True, *, detached: bool = False
+    ) -> Optional[UserRecord]:
+        """Abre el diálogo modal de Inicio de Sesión / Crear cuenta / Acceso Invitado."""
+        dlg = LoginDialog(
+            repository=self.repository,
+            current_user=None if detached else self._active_user,
+            allow_cancel=allow_cancel,
+            parent=None if detached else self,
+        )
+        if dlg.exec() == LoginDialog.Accepted and dlg.authenticated_user is not None:
+            self.switch_to_user(dlg.authenticated_user)
+            return dlg.authenticated_user
+        return None
+
+    def _stop_all_active_sessions_for_logout(self) -> None:
+        """Detiene monitores, calibración, partidas y emulador antes de cerrar sesión."""
+        self._minigame_focus_timer.stop()
+        self._minigame_with_gestures = False
+        if self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running:
+            self._stop_diagnostics_live_tester(stop_camera=False)
+        if self._activations_monitor_active:
+            self._stop_activations_monitor(stop_camera=False)
+        self.calibration_view.deactivate()
+        self.overlay.force_close()
+        if self._active_game_window is not None:
+            self._active_game_window.close()
+        if self._is_retroarch_running():
+            self._stop_retroarch_session()
+        self.vision.enter_standby()
+
+    def logout_current_user(
+        self, confirm: bool = True, prompt_login: bool = True
+    ) -> bool:
+        """Cierra la sesión persistida (borra `remembered_user_id`), conservando configuraciones."""
+        if confirm:
+            if self._active_game_window is not None or self._is_retroarch_running():
+                r_game = QMessageBox.question(
+                    self,
+                    "Partida abierta",
+                    "Hay una partida abierta. ¿Cerrarla para cerrar sesión?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if r_game != QMessageBox.Yes:
+                    return False
+            reply = QMessageBox.question(
+                self,
+                "Cerrar sesión",
+                "¿Cerrar sesión? Tus configuraciones guardadas se conservan en este equipo.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                return False
+
+        self._stop_all_active_sessions_for_logout()
+        self.repository.set_remembered_user(None)
+
+        if not prompt_login:
+            guest = self.repository.ensure_default_guest()
+            self.switch_to_user(guest)
+            return True
+
+        # Ocultar MainWindow antes de mostrar LoginDialog para no dejar visible la sesión cerrada
+        self.hide()
+        user = self.open_login_dialog(allow_cancel=True, detached=True)
+        if user is not None:
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            return True
+
+        # El usuario cerró LoginDialog sin autenticarse tras cerrar sesión -> cerrar la app limpiamente
+        self.vision.stop_camera(wait_timeout_s=1.5)
+        self.close()
+        QApplication.quit()
+        return True
+
+    def _on_delete_current_account(self) -> None:
+        if self._active_user.is_guest or self._active_user.username == "default":
+            return
+        reply = QMessageBox.warning(
+            self,
+            "Eliminar cuenta (R2.22)",
+            f"Se eliminarán tu cuenta «{self._active_user.display_name}», sus perfiles y "
+            "sus configuraciones guardadas. Esta acción no se puede deshacer.\n\n¿Continuar?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        self._stop_all_active_sessions_for_logout()
+        uid = self._active_user.id
+        uname = self._active_user.username
+        self.repository.delete_user(uid)
+        try:
+            self.account_registry.delete_account(uname)
+        except Exception:
+            pass
+        self.hide()
+        user = self.open_login_dialog(allow_cancel=True, detached=True)
+        if user is not None:
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        else:
+            self.vision.stop_camera(wait_timeout_s=1.5)
+            self.close()
+            QApplication.quit()
+
+    def switch_to_user(self, user: UserRecord) -> None:
+        """Cambia la cuenta activa recargando calibraciones, asignaciones y récords de `user.id`."""
+        self._active_user = user
+        self._ensure_local_account_entry(user)
+        account_id = "default" if user.username == "default" else user.username
+        self._active_account = self.account_registry.set_active_account(account_id)
+        self.calibrations_dir = self.account_registry.get_account_dir(account_id)
+        self.calibrations_dir.mkdir(parents=True, exist_ok=True)
+        self.library = ConfigurationLibrary(
+            self.calibrations_dir, account_id=account_id
+        )
+        self.attempt_counters.set_storage_path(self.library.attempt_counters_path)
+
+        self.repository.materialize_db_profiles_to_json(user.id, self.calibrations_dir)
+        self.repository.sync_json_directory_to_db(user.id, self.calibrations_dir)
+        self._sync_db_assignments_to_library(user)
+        self._sync_db_scores_to_store(user)
+
+        self._active_profile = None
+        self._active_profile_path = None
+        self._active_path_by_console.clear()
+        self.vision.clear_profile()
+        self._pretest_verified_for_next_launch = False
+        self._pending_play = None
+        self._active_temp_session = None
+
+        self._sync_all_views_library()
+        self._refresh_user_displays()
+        self._refresh_console_general_indicators()
+        self._autoload_first_compatible_profile()
+
+    def switch_account(self, account_id: str) -> None:
+        """Cambia el perfil/cuenta local activo aislando configuraciones, contadores y récords."""
+        if account_id == self._active_account.account_id and account_id == self._active_user.username:
+            return
+        local_acc = self.account_registry.set_active_account(account_id)
+        db_user = self.repository.get_user_by_username(account_id)
+        if db_user is None:
+            db_user = self.repository.get_or_create_guest_user(
+                username=account_id, display_name=local_acc.display_name
+            )
+        self.switch_to_user(db_user)
+
+    def _on_favorite_toggled(self, console_id: str, game_id: str) -> None:
+        self.library.toggle_favorite(console_id, game_id)
+        self.home_view.refresh_favorites()
+        self.games_view.refresh_favorites()
+        self.library_view.refresh()
+        self.favorites_view.refresh()
+
+    def _on_stats_setting_toggled(self, enabled: bool) -> None:
+        self._stats_enabled = bool(enabled)
+        self.repository.set_app_setting("stats_enabled", "1" if self._stats_enabled else "0")
+        self.stats_view.set_stats_enabled(self._stats_enabled)
+        self._refresh_diagnostics_storage_summary()
+
+    def _on_telemetry_setting_toggled(self, enabled: bool) -> None:
+        self._telemetry_enabled = bool(enabled)
+        self.repository.set_app_setting("telemetry_enabled", "1" if self._telemetry_enabled else "0")
+        self._refresh_diagnostics_storage_summary()
+
+    # ------------------------------------------------------------------
+    # Diagnóstico automático al inicio y Modo Portátil (C4 #1, R6.11)
+    # ------------------------------------------------------------------
+
+    def set_laptop_camera_mode(self, enabled: bool) -> None:
+        self.vision.set_laptop_camera_mode(bool(enabled))
+        self.diagnostics_view.set_laptop_mode(bool(enabled), emit_signal=False)
+        self.calibration_view.set_laptop_mode(bool(enabled), emit_signal=False)
+        self.settings_view.set_laptop_mode(bool(enabled))
+
+    def run_startup_diagnostic(self, probe_camera: bool = True) -> EnvironmentReport:
+        active_cam_res: Optional[tuple[int, int]] = None
+        if probe_camera and self.vision.is_running():
+            active_cam_res = self.vision.last_frame_resolution
+
+        report = run_environment_check(
+            requirements=PlatformRequirements(camera_index=self.camera_index),
+            probe_camera=probe_camera,
+            active_camera_resolution=active_cam_res,
+        )
+        self._env_report = report
+        self.diagnostics_view.set_report(report)
+
+        if not report.gestures_ready:
+            banner = report.summary_banner()
+            self.home_view.set_environment_warning(banner)
+            self.games_view.set_environment_warning(banner)
+            self.set_no_gestures_mode(True)
+        else:
+            self.home_view.set_environment_warning(None)
+            self.games_view.set_environment_warning(None)
+        return report
+
+    @staticmethod
+    def _extract_gesture_labels(profile: Optional[CalibrationProfile]) -> dict[str, str]:
+        if profile is None or not profile.buttons:
+            return {}
+        out: dict[str, str] = {}
+        for btn_name, entry in profile.buttons.items():
+            if isinstance(entry, dict):
+                lbl = str(entry.get("label", "")).strip()
+                if lbl:
+                    out[btn_name] = lbl
+        return out
+
+    def _resolve_active_profile_for_console(
+        self, console_id: str
+    ) -> Optional[tuple[Optional[Path], CalibrationProfile]]:
+        """Devuelve `(ruta, perfil)` activo y compatible para `console_id`, o `None` si no hay calibración."""
+        cid = console_id.strip().lower()
+        if (
+            self._active_profile is not None
+            and self._active_profile.console.strip().lower() == cid
+            and self._active_profile.buttons
+            and is_profile_feature_compatible(self._active_profile)
+        ):
+            return self._active_profile_path, self._active_profile
+
+        remembered_path = self._active_path_by_console.get(cid)
+        if remembered_path is not None and remembered_path.exists():
+            try:
+                prof = load_calibration(remembered_path)
+                if (
+                    prof.console.strip().lower() == cid
+                    and prof.buttons
+                    and is_profile_feature_compatible(prof)
+                ):
+                    return remembered_path, prof
+            except Exception:
+                self._active_path_by_console.pop(cid, None)
+
+        for fpath, prof in self.library.list_console_configs(cid):
+            if prof.buttons and is_profile_feature_compatible(prof):
+                return fpath, prof
+        return None
+
+    def _refresh_console_general_indicators(self) -> dict[str, bool]:
+        status_map = {
+            cid: self.library.has_general_config(cid) for cid in ALL_CONSOLE_IDS
+        }
+        gesture_labels_by_console: dict[str, dict[str, str]] = {}
+        for cid in ALL_CONSOLE_IDS:
+            resolved = self._resolve_active_profile_for_console(cid)
+            if resolved is not None:
+                gesture_labels_by_console[cid] = self._extract_gesture_labels(resolved[1])
+            else:
+                gesture_labels_by_console[cid] = {}
+        self.home_view.set_console_general_status(
+            status_map, gesture_labels_by_console=gesture_labels_by_console
+        )
+        self.consoles_view.set_console_general_status(
+            status_map, gesture_labels_by_console=gesture_labels_by_console
+        )
+        self.games_view.set_console_general_status(status_map)
+        self.retroarch_view.set_console_general_status(status_map)
+        self._refresh_diagnostics_storage_summary()
+        return status_map
+
+    def _autoload_first_compatible_profile(self) -> None:
+        gen_proto = self.library.get_general_config("prototipo")
+        if gen_proto is not None:
+            self._set_active_profile(gen_proto[1], gen_proto[0], require_pretest=True)
+            return
+        for fpath in list_calibrations(self.calibrations_dir):
+            try:
+                prof = load_calibration(fpath)
+                if is_profile_feature_compatible(prof) and prof.buttons:
+                    self._set_active_profile(prof, fpath, require_pretest=True)
+                    return
+            except Exception:
+                continue
+        self.games_view.update_active_profile(None, pretest_passed_for_load=False)
+        self.diagnostics_view.set_active_profile(None)
+        self.activations_view.set_active_profile(None)
+
+    # ------------------------------------------------------------------
+    # Navegación lateral, consolas y modo «Jugar sin gestos»
+    # ------------------------------------------------------------------
+
+    def _open_game_in_console(self, console_id: str, game_id: str) -> None:
+        cid = console_id.strip().lower()
+        if cid == "prototipo":
+            self.games_view.select_game(game_id)
+            self._navigate("games")
+        elif cid in CONSOLE_EMULATOR_SPECS:
+            self.retroarch_view.select_console(cid)
+            self.retroarch_view.select_game_by_id(game_id)
+            self._navigate("retroarch")
+
+    def open_console(self, console_id: str) -> None:
+        """Cambia a la consola indicada exigiendo «Configuración General» si falta en modo gestos (B3.5, B4)."""
+        cid = console_id.strip().lower()
+        if cid not in ALL_CONSOLE_IDS:
+            return
+
+        if cid != "prototipo":
+            self.retroarch_view.select_console(cid)
+
+        if (not self._no_gestures_mode) and (not self.library.has_general_config(cid)):
+            self._open_general_calibration(cid)
+            return
+
+        if cid == "prototipo":
+            self._navigate("games")
+        else:
+            self._navigate("retroarch")
+
+    def _open_general_calibration(self, console_id: str) -> None:
+        if self._diagnostics_tester_active:
+            self._stop_diagnostics_live_tester(stop_camera=False)
+        if self._activations_monitor_active:
+            self._stop_activations_monitor(stop_camera=False)
+        if self._no_gestures_mode:
+            self.set_no_gestures_mode(False)
+        self.sidebar.set_active_nav("calibrate")
+        self.stack.setCurrentIndex(self._page_indices["calibrate"])
+        self.calibration_view.start_general_mode(console_id)
+
+    def _navigate(self, key: str, *, keep_camera_active: bool = False) -> None:
+        if key not in self._page_indices:
+            return
+        cur_idx = self.stack.currentIndex()
+        if cur_idx == self._page_indices["calibrate"] and key != "calibrate":
+            self.calibration_view.deactivate()
+            if (
+                not keep_camera_active
+                and self._active_game_window is None
+                and not self._is_retroarch_running()
+            ):
+                self.vision.enter_standby()
+        if (
+            cur_idx == self._page_indices["diagnostics"]
+            and key != "diagnostics"
+            and (self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running)
+        ):
+            self._stop_diagnostics_live_tester(stop_camera=False)
+        if (
+            cur_idx == self._page_indices["activations"]
+            and key != "activations"
+            and self._activations_monitor_active
+        ):
+            self._stop_activations_monitor(stop_camera=False)
+
+        self.sidebar.set_active_nav(key)
+        self.stack.setCurrentIndex(self._page_indices[key])
+
+        if key in ("configs", "profiles"):
+            self.profiles_view.refresh()
+        elif key == "home":
+            self._refresh_console_general_indicators()
+            self._refresh_retroarch_summaries()
+            self.home_view.refresh_favorites()
+        elif key == "consoles":
+            self._refresh_console_general_indicators()
+        elif key == "library":
+            self.library_view.refresh()
+        elif key == "favs":
+            self.favorites_view.refresh()
+        elif key == "stats":
+            self.stats_view.refresh()
+        elif key == "activations":
+            self._on_activations_console_selected(self.activations_view.selected_console)
+        elif key == "games":
+            self.games_view.console_bar.set_active_console("prototipo")
+            self.games_view.refresh_console_configs()
+            self.games_view.refresh_favorites()
+            self.games_view.refresh_scores()
+            self._refresh_console_general_indicators()
+        elif key == "retroarch":
+            self.retroarch_view.refresh_profiles()
+            self._refresh_console_general_indicators()
+        elif key == "diagnostics":
+            self.diagnostics_view.set_active_profile(self._active_profile)
+            self._refresh_diagnostics_storage_summary()
+        elif key == "calibrate":
+            if self._no_gestures_mode:
+                self.set_no_gestures_mode(False)
+            self.calibration_view.start_full_mode()
+
+    def _on_diagnostics_live_tester_toggled(self, start: bool) -> None:
+        if not start:
+            self._stop_diagnostics_live_tester(stop_camera=False)
+            return
+        if self._activations_monitor_active:
+            self._stop_activations_monitor(stop_camera=False)
+        self.diagnostics_view.set_active_profile(self._active_profile)
+        self.vision.manager.set_foreground_guard(None)
+        self.vision.set_game_paused(False)
+        ok = self.vision.start(
+            sendinput_enabled=False,
+            recognition_enabled=(self._active_profile is not None),
+        )
+        self._diagnostics_tester_active = bool(ok)
+        self.diagnostics_view.set_live_tester_running(bool(ok))
+        if ok:
+            self._clear_camera_warning_if_healthy()
+
+    def _stop_diagnostics_live_tester(self, stop_camera: bool = False) -> None:
+        self._diagnostics_tester_active = False
+        self.diagnostics_view.stop_probe(emit_signal=False)
+        if (
+            not self._activations_monitor_active
+            and self._active_game_window is None
+            and not self._is_retroarch_running()
+        ):
+            if stop_camera:
+                self.vision.stop_camera(wait_timeout_s=1.5)
+            else:
+                self.vision.enter_standby()
+
+    def _on_activations_console_selected(self, console_id: str) -> None:
+        """Carga de inmediato en `VisionService` el perfil activo de la consola elegida en Activaciones."""
+        cid = console_id.strip().lower()
+        resolved = self._resolve_active_profile_for_console(cid)
+        if resolved is None:
+            if self._activations_monitor_active:
+                self._stop_activations_monitor(stop_camera=False)
+            self.vision.clear_profile()
+            self.activations_view.set_console_profile(cid, None, active_path=None)
+            return
+
+        fpath, prof = resolved
+        was_monitoring = self._activations_monitor_active
+        self._set_active_profile(prof, fpath, require_pretest=True)
+        self.activations_view.set_console_profile(cid, prof, active_path=fpath)
+        if was_monitoring:
+            self.vision.set_sendinput_enabled(False)
+            self.vision.set_recognition_enabled(True)
+            self.activations_view.set_monitor_running(True)
+
+    def _on_activations_config_selected(
+        self, profile: CalibrationProfile, path: Optional[Path]
+    ) -> None:
+        """Carga en `VisionService` la configuración elegida desde el combo de Activaciones."""
+        if profile is None or not profile.buttons:
+            return
+        was_monitoring = self._activations_monitor_active
+        self._set_active_profile(profile, path, require_pretest=True)
+        self.activations_view.set_console_profile(
+            profile.console, profile, active_path=path
+        )
+        if was_monitoring:
+            self.vision.set_sendinput_enabled(False)
+            self.vision.set_recognition_enabled(True)
+            self.activations_view.set_monitor_running(True)
+
+    def _on_activations_monitor_toggled(self, start: bool) -> None:
+        if not start:
+            self._stop_activations_monitor(stop_camera=False)
+            return
+        if self._diagnostics_tester_active:
+            self._stop_diagnostics_live_tester(stop_camera=False)
+        cid = self.activations_view.selected_console
+        selected_pair = self.activations_view.selected_profile_pair()
+        if (
+            selected_pair is not None
+            and selected_pair[1].console.strip().lower() == cid
+            and selected_pair[1].buttons
+            and is_profile_feature_compatible(selected_pair[1])
+        ):
+            resolved: Optional[tuple[Optional[Path], CalibrationProfile]] = selected_pair
+        else:
+            resolved = self._resolve_active_profile_for_console(cid)
+        if resolved is None:
+            self.vision.clear_profile()
+            self.activations_view.set_console_profile(cid, None, active_path=None)
+            return
+        fpath, prof = resolved
+        self._set_active_profile(prof, fpath, require_pretest=True)
+        self.activations_view.set_console_profile(cid, prof, active_path=fpath)
+        self.vision.manager.set_foreground_guard(None)
+        self.vision.set_game_paused(False)
+        ok = self.vision.start(
+            sendinput_enabled=False,
+            recognition_enabled=True,
+        )
+        self._activations_monitor_active = bool(ok)
+        self.activations_view.set_monitor_running(bool(ok))
+        if ok:
+            self._clear_camera_warning_if_healthy()
+
+    def _stop_activations_monitor(self, stop_camera: bool = False) -> None:
+        self._activations_monitor_active = False
+        self.activations_view.set_monitor_running(False)
+        if (
+            not self._diagnostics_tester_active
+            and self._active_game_window is None
+            and not self._is_retroarch_running()
+        ):
+            if stop_camera:
+                self.vision.stop_camera(wait_timeout_s=1.5)
+            else:
+                self.vision.enter_standby()
+
+    def set_no_gestures_mode(self, enabled: bool) -> None:
+        """Sincroniza «Jugar sin gestos» entre Juegos, Consolas Retro y Ajustes (A15)."""
+        self._no_gestures_mode = bool(enabled)
+        self.games_view.set_no_gestures_mode(self._no_gestures_mode)
+        self.retroarch_view.set_no_gestures_mode(self._no_gestures_mode)
+        self.settings_view.set_no_gestures_mode(self._no_gestures_mode)
+
+        if self._no_gestures_mode:
+            self._minigame_focus_timer.stop()
+            self._minigame_with_gestures = False
+            self._stop_diagnostics_live_tester(stop_camera=False)
+            self._stop_activations_monitor(stop_camera=False)
+            self.vision.manager.set_foreground_guard(None)
+            self.calibration_view.deactivate()
+            self.vision.stop_camera(wait_timeout_s=1.5)
+            self.overlay.force_close()
+            if self._active_game_window is not None:
+                self._active_game_window.set_keyboard_only_mode()
+            if self._is_retroarch_running():
+                self._retroarch_session_with_gestures = False
+
+    def _on_overlay_no_gestures(self) -> None:
+        self.set_no_gestures_mode(True)
+
+    # ------------------------------------------------------------------
+    # Gestión de perfiles, calibración y sensibilidad
+    # ------------------------------------------------------------------
+
+    def _set_active_profile(
+        self,
+        profile: CalibrationProfile,
+        path: Optional[Path],
+        require_pretest: bool = True,
+    ) -> None:
+        self._active_profile = profile
+        self._active_profile_path = path
+        cid = profile.console.strip().lower()
+        if path is not None:
+            self._active_path_by_console[cid] = Path(path)
+        self._pretest_verified_for_next_launch = not require_pretest
+        self.vision.load_profile(profile, path)
+        self.overlay.set_sensitivity_value(profile.sensitivity)
+        self.settings_view.set_sensitivity_value(profile.sensitivity)
+        self.diagnostics_view.set_active_profile(profile)
+        self.activations_view.set_active_profile(profile, active_path=path)
+        self.profiles_view.set_active_path(path)
+        self.games_view.update_active_profile(
+            profile, pretest_passed_for_load=self._pretest_verified_for_next_launch
+        )
+        self._refresh_console_general_indicators()
+
+    def _on_profile_activated(self, profile: CalibrationProfile, path: Path) -> None:
+        self._set_active_profile(profile, path, require_pretest=True)
+        if profile.console in CONSOLE_EMULATOR_SPECS:
+            self.retroarch_view.select_console(profile.console)
+            self._navigate("retroarch")
+        else:
+            self._navigate("games")
+        if not self._no_gestures_mode:
+            self._run_pretest_dialog(launch_game_id=None)
+
+    def _on_profile_activated_from_configs(self, profile: CalibrationProfile, path: Path) -> None:
+        """Cambia la configuración activa desde el combo de Configuraciones sin sacar al usuario de la vista."""
+        self._set_active_profile(profile, path, require_pretest=True)
+
+    def _on_profile_deleted(
+        self, path: Path, _console_id: str = "", _profile_name: str = ""
+    ) -> None:
+        if _console_id and _profile_name:
+            try:
+                self.repository.delete_calibration_profile(
+                    self._active_user.id, _console_id, _profile_name
+                )
+            except Exception:
+                pass
+        del_resolved = Path(path).resolve()
+        for k, v in list(self._active_path_by_console.items()):
+            try:
+                if v.resolve() == del_resolved:
+                    self._active_path_by_console.pop(k, None)
+            except Exception:
+                pass
+        self._refresh_console_general_indicators()
+        self.retroarch_view.refresh_profiles()
+        self.games_view.refresh_console_configs()
+        self.activations_view.refresh_configs()
+        if (
+            self._active_profile_path is not None
+            and self._active_profile_path.resolve() == del_resolved
+        ):
+            self._active_profile = None
+            self._active_profile_path = None
+            self.vision.clear_profile()
+            self._pretest_verified_for_next_launch = False
+            self.games_view.update_active_profile(None)
+            self.diagnostics_view.set_active_profile(None)
+            self.activations_view.set_console_profile(
+                self.activations_view.selected_console, None
+            )
+
+    def _on_profile_renamed(
+        self, _console_id: str, old_name: str, new_name: str
+    ) -> None:
+        if _console_id and old_name and new_name:
+            try:
+                self.repository.rename_calibration_profile(
+                    self._active_user.id, _console_id, old_name, new_name
+                )
+            except Exception:
+                pass
+        if self._active_profile is not None and self._active_profile.name == old_name:
+            self._active_profile.name = new_name
+        self._refresh_console_general_indicators()
+        self.retroarch_view.refresh_profiles()
+        self.games_view.refresh_console_configs()
+        self.activations_view.refresh_configs()
+
+    def _on_profiles_recal_full_requested(
+        self, preset_name: str, console_id: str, existing_path: object
+    ) -> None:
+        path = Path(str(existing_path)) if existing_path is not None else None
+        is_gen = False
+        if path is not None and path.exists():
+            try:
+                is_gen = load_calibration(path).is_general
+            except Exception:
+                is_gen = False
+        self._open_full_calibration(
+            preset_name=preset_name,
+            console_id=console_id,
+            existing_path=path,
+            is_general=is_gen,
+        )
+
+    def _open_full_calibration(
+        self,
+        preset_name: str = "",
+        console_id: str = "prototipo",
+        existing_path: Optional[Path] = None,
+        is_general: bool = False,
+    ) -> None:
+        if self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running:
+            self._stop_diagnostics_live_tester(stop_camera=False)
+        if self._activations_monitor_active:
+            self._stop_activations_monitor(stop_camera=False)
+        if self._no_gestures_mode:
+            self.set_no_gestures_mode(False)
+        self.sidebar.set_active_nav("calibrate")
+        self.stack.setCurrentIndex(self._page_indices["calibrate"])
+        self.calibration_view.start_full_mode(
+            preset_name=preset_name,
+            console_id=console_id,
+            existing_path=existing_path,
+            is_general=is_general,
+        )
+
+    def _open_temporary_calibration(self, console_id: str) -> None:
+        if self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running:
+            self._stop_diagnostics_live_tester(stop_camera=False)
+        if self._activations_monitor_active:
+            self._stop_activations_monitor(stop_camera=False)
+        if self._no_gestures_mode:
+            self.set_no_gestures_mode(False)
+        self.sidebar.set_active_nav("calibrate")
+        self.stack.setCurrentIndex(self._page_indices["calibrate"])
+        self.calibration_view.start_temporary_mode(console_id=console_id)
+
+    def _on_calibration_cancelled(self) -> None:
+        pending = self._pending_play
+        self._pending_play = None
+        if pending is not None and pending.console_id in CONSOLE_EMULATOR_SPECS:
+            self.retroarch_view.select_console(pending.console_id)
+            self._navigate("retroarch")
+        else:
+            self._navigate("configs")
+
+    def _on_recalibrate_single_button(
+        self,
+        profile: CalibrationProfile,
+        path: Optional[Path],
+        button_name: str,
+        save_as_new_version: bool = False,
+        new_version_name: Optional[str] = None,
+    ) -> None:
+        if self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running:
+            self._stop_diagnostics_live_tester(stop_camera=False)
+        if self._activations_monitor_active:
+            self._stop_activations_monitor(stop_camera=False)
+        if self._active_game_window is not None:
+            self._active_game_window.close()
+        if self._is_retroarch_running():
+            self._stop_retroarch_session()
+        if self._no_gestures_mode:
+            self.set_no_gestures_mode(False)
+        self.sidebar.set_active_nav("calibrate")
+        self.stack.setCurrentIndex(self._page_indices["calibrate"])
+        self.calibration_view.start_single_button_mode(
+            profile,
+            path,
+            button_name,
+            save_as_new_version=save_as_new_version,
+            new_version_name=new_version_name,
+        )
+
+    def _on_quick_recalibrate_button(self) -> None:
+        if self._active_profile is None:
+            QMessageBox.information(
+                self, "Sin configuración activa", "Selecciona o crea una configuración primero."
+            )
+            return
+        try:
+            ctrl = get_controller_profile(self._active_profile.console)
+            names = list(ctrl.button_names)
+        except KeyError:
+            names = list(CONTROL_PROTOTIPO.button_names)
+        btn, ok = QInputDialog.getItem(
+            self,
+            "Recalibrar 1 botón (R4.22)",
+            "Elige el botón que deseas recalibrar (los demás quedarán intactos):",
+            names,
+            0,
+            False,
+        )
+        if ok and btn:
+            self._on_recalibrate_single_button(
+                self._active_profile, self._active_profile_path, btn
+            )
+
+    def _on_calibration_completed(
+        self, profile: CalibrationProfile, path: Path
+    ) -> None:
+        if profile.is_general:
+            profile = self.library.set_general_config(profile.console, path, profile)
+        self._sync_profile_to_db(profile)
+
+        self.attempt_counters.clear_profile(profile.name)
+        self._set_active_profile(profile, path, require_pretest=True)
+        self.profiles_view.refresh()
+        self.retroarch_view.refresh_profiles()
+        self.games_view.refresh_console_configs()
+        self._refresh_console_general_indicators()
+
+        pending = self._pending_play
+        self._pending_play = None
+
+        target_page = "retroarch" if profile.console in CONSOLE_EMULATOR_SPECS else "games"
+        if target_page == "retroarch":
+            self.retroarch_view.select_console(profile.console)
+        # Mantener viva la sesión activa de VisionService al pasar directo a PreTestDialog (sin 0/8)
+        self._navigate(target_page, keep_camera_active=True)
+
+        if pending is not None and pending.console_id == profile.console:
+            self.library.assign_config_to_game(
+                pending.console_id, pending.game_id, pending.game_title, profile.name
+            )
+            self._sync_assignment_to_db(pending.console_id, pending.game_id, profile.name)
+            self.games_view.refresh_console_configs()
+            self.retroarch_view.refresh_profiles()
+            self._run_pretest_and_launch(pending, profile, path)
+            return
+
+        QMessageBox.information(
+            self,
+            "Calibración completada",
+            f"La configuración «{profile.name}» se guardó correctamente.\n"
+            "Ahora realizaremos la prueba previa obligatoria antes de liberar los juegos.",
+        )
+        self._run_pretest_dialog(launch_game_id=None)
+
+    def _on_temporary_calibration_completed(
+        self, temp_profile: CalibrationProfile
+    ) -> None:
+        temp_profile.is_temporary = True
+        self.attempt_counters.clear_profile(temp_profile.name)
+        self._set_active_profile(temp_profile, None, require_pretest=True)
+
+        pending = self._pending_play
+        self._pending_play = None
+
+        target_page = "retroarch" if temp_profile.console in CONSOLE_EMULATOR_SPECS else "games"
+        if target_page == "retroarch":
+            self.retroarch_view.select_console(temp_profile.console)
+        self._navigate(target_page, keep_camera_active=True)
+
+        if pending is not None:
+            self._run_pretest_and_launch(pending, temp_profile, None)
+
+    def _on_single_button_recalibrated(
+        self,
+        profile: CalibrationProfile,
+        path: Optional[Path],
+        button_name: str,
+        reload_ms: float,
+    ) -> None:
+        self._sync_profile_to_db(profile)
+        self.attempt_counters.clear_button(profile.name, button_name)
+        self._set_active_profile(profile, path, require_pretest=True)
+        self.profiles_view.refresh()
+        self.retroarch_view.refresh_profiles()
+        self.games_view.refresh_console_configs()
+        self._navigate("configs")
+        QMessageBox.information(
+            self,
+            "Botón recalibrado (R4.22)",
+            f"El botón «{button_name}» fue actualizado en la configuración existente (sin duplicados).\n"
+            f"Recarga inmediata del clasificador: {reload_ms:.2f} ms.",
+        )
+
+    def _on_single_button_new_version_created(
+        self,
+        new_profile: CalibrationProfile,
+        new_path: Path,
+        button_name: str,
+        reload_ms: float,
+    ) -> None:
+        version_ctx = self._pending_new_version_ctx
+        self._pending_new_version_ctx = None
+
+        self._sync_profile_to_db(new_profile)
+        if version_ctx is not None:
+            self.library.assign_config_to_game(
+                version_ctx.console_id,
+                version_ctx.game_id,
+                version_ctx.game_title,
+                new_profile.name,
+            )
+            self._sync_assignment_to_db(
+                version_ctx.console_id, version_ctx.game_id, new_profile.name
+            )
+
+        self.attempt_counters.clear_profile(new_profile.name)
+        self._set_active_profile(new_profile, new_path, require_pretest=True)
+        self.profiles_view.refresh()
+        self.retroarch_view.refresh_profiles()
+        self.games_view.refresh_console_configs()
+        self._refresh_console_general_indicators()
+
+        target_page = "retroarch" if new_profile.console in CONSOLE_EMULATOR_SPECS else "games"
+        if target_page == "retroarch":
+            self.retroarch_view.select_console(new_profile.console)
+        self._navigate(target_page)
+
+        game_note = (
+            f"\nAsignada únicamente a «{version_ctx.game_title}» sin alterar los demás juegos."
+            if version_ctx is not None
+            else ""
+        )
+        QMessageBox.information(
+            self,
+            "Nueva versión guardada (R4.10, R4.22)",
+            f"Se creó «{new_profile.name}» recalibrando el botón «{button_name}» "
+            f"(recarga: {reload_ms:.2f} ms).{game_note}",
+        )
+
+    def _on_sensitivity_changed(self, threshold: float) -> None:
+        self.vision.set_sensitivity(threshold)
+        self.games_view.set_sensitivity_value(threshold)
+        self.overlay.set_sensitivity_value(threshold)
+        self.diagnostics_view.set_sensitivity_value(threshold)
+        self.settings_view.set_sensitivity_value(threshold)
+        if (
+            self._active_profile is not None
+            and not self._active_profile.is_temporary
+            and self._active_profile_path is not None
+            and self._active_profile_path.exists()
+        ):
+            try:
+                update_sensitivity_in_file(self._active_profile_path, threshold)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # Botón único inteligente ▶ Jugar (sin diálogos intermedios)
+    # ------------------------------------------------------------------
+
+    def _handle_smart_play(
+        self,
+        ctx: _PendingPlayContext,
+        config_choice: object,
+        without_gestures: bool,
+    ) -> None:
+        """Flujo directo al pulsar el botón único `▶ Jugar` en Juegos o Consolas Retro."""
+        # 1) Si «Jugar sin gestos» está marcado -> abre directo con teclado (cero diálogos, cero cámara)
+        if without_gestures or self._no_gestures_mode:
+            self._launch_context(ctx, with_gestures=False)
+            return
+
+        # 2) Opciones especiales del combo del panel lateral
+        if config_choice == "__new__":
+            self._pending_play = ctx
+            self._open_full_calibration("", console_id=ctx.console_id)
+            return
+        if config_choice == "__temp__":
+            self._pending_play = ctx
+            self._open_temporary_calibration(ctx.console_id)
+            return
+
+        # 3) Configuración concreta elegida en el combo -> directo a Prueba Previa (sin diálogo intermedio)
+        chosen_pair: Optional[tuple[Path, CalibrationProfile]] = None
+        if (
+            isinstance(config_choice, tuple)
+            and len(config_choice) == 2
+            and isinstance(config_choice[1], CalibrationProfile)
+        ):
+            chosen_pair = (Path(config_choice[0]), config_choice[1])
+        else:
+            # Fallback si se invocó sin combo (p. ej. señal directa): última usada o General
+            configs = self.library.list_console_configs(ctx.console_id)
+            if configs:
+                last_name = (
+                    self.library.get_last_config_for_game(ctx.console_id, ctx.game_id) or ""
+                ).lower()
+                chosen_pair = next(
+                    ((fp, pr) for fp, pr in configs if pr.name.strip().lower() == last_name),
+                    configs[0],
+                )
+
+        if chosen_pair is None:
+            # Sin configuración todavía -> crear la Configuración General de esa consola
+            self._pending_play = ctx
+            self._open_general_calibration(ctx.console_id)
+            return
+
+        fpath, prof = chosen_pair
+        self.library.assign_config_to_game(
+            ctx.console_id, ctx.game_id, ctx.game_title, prof.name
+        )
+        self._sync_profile_to_db(prof)
+        self._sync_assignment_to_db(ctx.console_id, ctx.game_id, prof.name)
+        self.games_view.refresh_console_configs()
+        self.retroarch_view.refresh_profiles()
+        self._run_pretest_and_launch(ctx, prof, fpath)
+
+    def _run_pretest_and_launch(
+        self,
+        ctx: _PendingPlayContext,
+        profile: CalibrationProfile,
+        path: Optional[Path],
+    ) -> None:
+        self._set_active_profile(profile, path, require_pretest=True)
+        self._current_pretest_ctx = ctx
+        approved = self._run_pretest_dialog(
+            launch_game_id=None, play_ctx=ctx, keep_camera_on_approve=True
+        )
+        self._current_pretest_ctx = None
+        if approved:
+            if profile.is_temporary:
+                self._active_temp_session = (
+                    profile,
+                    ctx.console_id,
+                    ctx.game_id,
+                    ctx.game_title,
+                )
+            else:
+                self._active_temp_session = None
+            self._launch_context(ctx, with_gestures=True)
+
+    def _launch_context(self, ctx: _PendingPlayContext, with_gestures: bool) -> None:
+        if ctx.console_id == "prototipo" or ctx.rom_path is None:
+            self._launch_minigame(ctx.game_id, with_gestures=with_gestures)
+        else:
+            self._launch_retroarch_rom(
+                ctx.console_id, ctx.rom_path, with_gestures=with_gestures
+            )
+
+    # ------------------------------------------------------------------
+    # Prueba previa obligatoria (B7) y lanzamiento de minijuegos
+    # ------------------------------------------------------------------
+
+    def _on_manual_pretest_requested(self) -> None:
+        self._run_pretest_dialog(launch_game_id=None)
+
+    def _run_pretest_dialog(
+        self,
+        launch_game_id: Optional[str],
+        play_ctx: Optional[_PendingPlayContext] = None,
+        keep_camera_on_approve: bool = False,
+    ) -> bool:
+        if self._active_profile is None:
+            QMessageBox.warning(
+                self,
+                "Configuración requerida",
+                "Necesitas calibrar o activar una configuración antes de jugar con gestos "
+                "(o marcar «Jugar sin gestos»).",
+            )
+            return False
+
+        if self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running:
+            self._stop_diagnostics_live_tester(stop_camera=False)
+        if self._activations_monitor_active:
+            self._stop_activations_monitor(stop_camera=False)
+
+        active_prof = self._active_profile
+        active_path = self._active_profile_path
+        profile_console = active_prof.console
+        assigned_games = self.library.get_games_for_config(profile_console, active_prof.name)
+        suggested_ver = next_version_name(
+            active_prof.name, directory=self.calibrations_dir, console=profile_console
+        )
+        ctx = play_ctx or self._current_pretest_ctx
+
+        dlg = PreTestDialog(
+            profile=active_prof,
+            vision=self.vision,
+            overlay=self.overlay,
+            counter_store=self.attempt_counters,
+            assigned_games=assigned_games,
+            game_title=ctx.game_title if ctx is not None else "",
+            suggested_version_name=suggested_ver,
+            parent=self,
+        )
+        dlg.recalibrate_button_chosen.connect(
+            lambda btn: self._on_recalibrate_single_button(
+                active_prof, active_path, btn, save_as_new_version=False
+            )
+        )
+
+        def _start_new_version(btn: str) -> None:
+            self._pending_new_version_ctx = ctx
+            self._on_recalibrate_single_button(
+                active_prof,
+                active_path,
+                btn,
+                save_as_new_version=True,
+                new_version_name=suggested_ver,
+            )
+
+        dlg.recalibrate_button_new_version_chosen.connect(_start_new_version)
+        dlg.recalibrate_full_profile_requested.connect(
+            lambda: self._open_full_calibration(
+                preset_name=active_prof.name,
+                console_id=profile_console,
+                existing_path=active_path,
+                is_general=active_prof.is_general,
+            )
+        )
+        dlg.choose_other_profile_requested.connect(lambda: self._navigate("configs"))
+        dlg.recalibrate_new_profile_requested.connect(
+            lambda cid=profile_console: self._open_full_calibration("", console_id=cid)
+        )
+
+        res = dlg.exec()
+        if res == PreTestDialog.Accepted and dlg.approved:
+            self._pretest_verified_for_next_launch = True
+            self.games_view.update_active_profile(
+                self._active_profile, pretest_passed_for_load=True
+            )
+            if launch_game_id is not None:
+                self._launch_minigame(launch_game_id, with_gestures=True)
+            elif not keep_camera_on_approve:
+                self.vision.enter_standby()
+                self.overlay.force_close()
+            return True
+
+        if not dlg.keep_camera_alive and self.stack.currentIndex() != self._page_indices["calibrate"]:
+            self.vision.enter_standby()
+            self.overlay.force_close()
+        return False
+
+    def _on_play_game_requested(self, game_id: str) -> None:
+        choice = self.games_view.combo_config.currentData()
+        self._on_smart_minigame_play(game_id, choice, self._no_gestures_mode)
+
+    def _on_smart_minigame_play(
+        self, game_id: str, config_choice: object, without_gestures: bool
+    ) -> None:
+        desc = next((d for d in MINIGAME_CATALOG if d.id == game_id), None)
+        if desc is None:
+            return
+        ctx = _PendingPlayContext(
+            console_id="prototipo",
+            game_id=desc.id,
+            game_title=desc.title,
+            rom_path=None,
+        )
+        self._handle_smart_play(ctx, config_choice, without_gestures)
+
+    def _launch_minigame(self, game_id: str, with_gestures: bool) -> None:
+        desc = next((d for d in MINIGAME_CATALOG if d.id == game_id), None)
+        if desc is None:
+            return
+
+        if self._active_game_window is not None:
+            self._active_game_window.close()
+
+        self._active_minigame_id = desc.id
+        self._active_minigame_title = desc.title
+
+        hold_ms = (
+            self._active_profile.hold_confirm_ms
+            if self._active_profile is not None
+            else 600
+        )
+        game = (
+            desc.factory(hold_confirm_ms=hold_ms)
+            if desc.id == "tictactoe"
+            else desc.factory()
+        )
+
+        mode = "gestos" if with_gestures else "sin_gestos"
+        score_profile_key = self._active_account.account_id
+
+        host = GameHostWindow(
+            game=game,
+            mode=mode,
+            profile_name=score_profile_key,
+            score_store=self.score_store,
+            hold_confirm_ms=hold_ms,
+            on_pause_changed=self.vision.set_game_paused,
+            parent=None,
+        )
+        host.game_closed.connect(self._on_game_closed)
+        host.switch_to_no_gestures_requested.connect(lambda: self.set_no_gestures_mode(True))
+        self._active_game_window = host
+
+        if with_gestures and self._active_profile is not None:
+            if self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running:
+                self._stop_diagnostics_live_tester(stop_camera=False)
+            if self._activations_monitor_active:
+                self._stop_activations_monitor(stop_camera=False)
+            self._minigame_with_gestures = True
+            self.overlay.reset_position()
+            self.overlay.set_pause_button(CONTROL_PROTOTIPO.pause_button)
+            self.overlay.set_pretest_badge("", recognized=False)
+            self.overlay.set_sensitivity_value(self._active_profile.sensitivity)
+            self.overlay.set_focus_paused(False)
+            self.overlay.locked_for_game = True
+            self.overlay.show()
+            self.vision.set_console_key_map("prototipo")
+            self.vision.manager.set_foreground_guard({os.getpid()})
+            self.vision.set_game_paused(False)
+            self.vision.start(sendinput_enabled=True, recognition_enabled=True)
+            self._minigame_focus_timer.start()
+        else:
+            self._minigame_with_gestures = False
+            self._minigame_focus_timer.stop()
+            self.vision.manager.set_foreground_guard(None)
+            self.overlay.force_close()
+            if self._no_gestures_mode:
+                self.vision.stop_camera(wait_timeout_s=1.5)
+            else:
+                self.vision.enter_standby()
+
+        host.show()
+        host.raise_()
+        host.activateWindow()
+
+    def _poll_minigame_focus(self) -> None:
+        host = self._active_game_window
+        if host is None or not self._minigame_with_gestures:
+            self._minigame_focus_timer.stop()
+            return
+
+        fg_pid = get_foreground_window_pid()
+        if fg_pid is not None:
+            in_focus = (fg_pid == os.getpid()) and (not host.isMinimized()) and host.isVisible()
+        else:
+            in_focus = (not host.isMinimized()) and host.isVisible()
+
+        if not in_focus:
+            self.vision.set_sendinput_enabled(False)
+            self.vision.release_all_inputs()
+            self.overlay.set_focus_paused(True)
+        else:
+            self.overlay.set_focus_paused(False)
+            self.vision.set_sendinput_enabled(True)
+
+    def _on_live_observation(self, obs: FaceObservation) -> None:
+        if (
+            obs.frame_bgr is not None
+            and obs.frame_bgr.size > 0
+            and not obs.camera_error
+        ):
+            self._clear_camera_warning_if_healthy()
+        if (
+            self._active_game_window is not None or self._is_retroarch_running()
+        ) and self.overlay.isVisible():
+            self.overlay.update_view(
+                obs.frame_bgr,
+                obs.landmarks,
+                self._last_live_state,
+                hold_target_ms=self.vision.manager.config.hold_confirm_ms,
+            )
+        if (
+            self._diagnostics_tester_active
+            and self.stack.currentIndex() == self._page_indices["diagnostics"]
+        ):
+            self.diagnostics_view.update_live_frame(
+                obs.frame_bgr,
+                obs.landmarks,
+                obs.face_detected,
+                fps=obs.capture_fps,
+                latency_ms=obs.inference_latency_ms,
+            )
+        if (
+            self._activations_monitor_active
+            and self.stack.currentIndex() == self._page_indices["activations"]
+        ):
+            self.activations_view.update_camera_frame(
+                obs.frame_bgr,
+                obs.landmarks,
+                obs.face_detected,
+                fps=obs.capture_fps,
+            )
+
+    def _on_live_action_state(self, state: ActionState) -> None:
+        self._last_live_state = state
+        thr = self.vision.manager.config.sensitivity_threshold
+        # Alimentar siempre Activaciones con la señal real de VisionService (historial cronológico local)
+        self.activations_view.on_action_state(state, threshold=thr)
+        if (
+            self._diagnostics_tester_active
+            and self.stack.currentIndex() == self._page_indices["diagnostics"]
+        ):
+            self.diagnostics_view.update_live_scores(state, threshold=thr)
+
+    # ------------------------------------------------------------------
+    # Lanzamiento de Consolas Retro en RetroArch + Vigilancia de Foco
+    # ------------------------------------------------------------------
+
+    def _is_retroarch_running(self) -> bool:
+        return (
+            self._retroarch_launcher is not None
+            and self._retroarch_launcher.is_running()
+        )
+
+    def _on_launch_rom_requested(
+        self,
+        console_id: str,
+        rom_path_obj: object,
+        config_choice: object,
+        without_gestures: bool,
+    ) -> None:
+        rom_path = Path(str(rom_path_obj))
+        status = self.retroarch_manager.get_status()
+        if not status.found or status.exe_path is None:
+            QMessageBox.warning(
+                self,
+                "RetroArch no encontrado",
+                "No se detectó retroarch.exe. Selecciona la ruta manualmente en la vista de la consola.",
+            )
+            return
+        core_path = status.get_core_path(console_id)
+        if core_path is None:
+            spec = CONSOLE_EMULATOR_SPECS[console_id]
+            QMessageBox.warning(
+                self,
+                "Núcleo no instalado",
+                f"No se encontró el núcleo {spec.core_filename} en {status.cores_dir}.",
+            )
+            return
+
+        ctx = _PendingPlayContext(
+            console_id=console_id,
+            game_id=f"rom:{rom_path.stem.lower()}",
+            game_title=rom_path.stem,
+            rom_path=rom_path,
+        )
+        self._handle_smart_play(ctx, config_choice, without_gestures)
+
+    def _launch_retroarch_rom(
+        self, console_id: str, rom_path: Path, with_gestures: bool
+    ) -> None:
+        status = self.retroarch_manager.get_status()
+        core_path = status.get_core_path(console_id)
+        if not status.found or status.exe_path is None or core_path is None:
+            return
+
+        if self._active_game_window is not None:
+            self._active_game_window.close()
+        if self._is_retroarch_running():
+            self._stop_retroarch_session()
+
+        self._retroarch_session_with_gestures = bool(
+            with_gestures and self._active_profile is not None
+        )
+        self._retroarch_session_title = rom_path.stem
+        self._retroarch_session_console = console_id
+        self._retroarch_session_game_id = f"rom:{rom_path.stem.lower()}"
+
+        launcher = RetroArchLauncher(
+            sink=self.vision.sink,
+            on_release_all=self.vision.release_all_inputs,
+            on_focus_changed=self._on_retroarch_focus_changed,
+            on_exit=self._on_retroarch_exited,
+        )
+        self._retroarch_launcher = launcher
+
+        try:
+            launch_st = launcher.launch(
+                retroarch_exe=status.exe_path,
+                core_path=core_path,
+                rom_path=rom_path,
+                console_id=console_id,
+                sync_config=True,
+            )
+        except Exception as exc:
+            self._retroarch_launcher = None
+            QMessageBox.critical(self, "Error al iniciar RetroArch", str(exc))
+            return
+
+        if self._retroarch_session_with_gestures and self._active_profile is not None:
+            if self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running:
+                self._stop_diagnostics_live_tester(stop_camera=False)
+            if self._activations_monitor_active:
+                self._stop_activations_monitor(stop_camera=False)
+            ctrl = get_controller_profile(console_id)
+            self.vision.set_console_key_map(console_id)
+            if launcher.pid is not None:
+                self.vision.manager.set_foreground_guard({launcher.pid})
+            self.vision.set_game_paused(False)
+
+            self.overlay.reset_position()
+            self.overlay.set_pause_button(ctrl.pause_button)
+            self.overlay.set_pretest_badge("", recognized=False)
+            self.overlay.set_sensitivity_value(self._active_profile.sensitivity)
+            self.overlay.set_focus_paused(not launch_st.has_focus)
+            self.overlay.locked_for_game = True
+            self.overlay.show()
+            self.overlay.raise_()
+            self.vision.start(
+                sendinput_enabled=launch_st.has_focus,
+                recognition_enabled=True,
+            )
+        else:
+            self.overlay.force_close()
+            if self._no_gestures_mode:
+                self.vision.stop_camera(wait_timeout_s=1.5)
+            else:
+                self.vision.enter_standby()
+
+        self.retroarch_view.set_session_state(
+            True, has_focus=launch_st.has_focus, title=self._retroarch_session_title
+        )
+        self._retroarch_poll_timer.start()
+
+    def _poll_retroarch_session(self) -> None:
+        if self._retroarch_launcher is None:
+            self._retroarch_poll_timer.stop()
+            return
+        self._retroarch_launcher.poll()
+
+    def _on_retroarch_focus_changed(self, has_focus: bool) -> None:
+        self.retroarch_view.set_session_state(
+            True, has_focus=has_focus, title=self._retroarch_session_title
+        )
+        if not self._retroarch_session_with_gestures:
+            return
+
+        if not has_focus:
+            self.vision.set_sendinput_enabled(False)
+            self.vision.release_all_inputs()
+            self.overlay.set_focus_paused(True)
+        else:
+            self.overlay.set_focus_paused(False)
+            if self.overlay.isVisible():
+                self.overlay.raise_()
+            self.vision.set_sendinput_enabled(True)
+
+    def _stop_retroarch_session(self) -> None:
+        self._retroarch_poll_timer.stop()
+        if self._retroarch_launcher is not None:
+            self._retroarch_launcher.stop()
+
+    def _on_retroarch_exited(self, _return_code: Optional[int]) -> None:
+        self._retroarch_poll_timer.stop()
+        with_gestures = self._retroarch_session_with_gestures
+        console_id = self._retroarch_session_console
+        title = self._retroarch_session_title
+
+        self._retroarch_launcher = None
+        self._retroarch_session_with_gestures = False
+        self._last_live_state = None
+        self._pretest_verified_for_next_launch = False
+
+        self.vision.manager.set_foreground_guard(None)
+        self.vision.enter_standby()
+        self.overlay.force_close()
+
+        if console_id and title:
+            self.score_store.record_session(
+                f"retroarch_{console_id}_{title}",
+                score=0,
+                mode="gestos" if with_gestures else "sin_gestos",
+                profile_name=self._active_account.account_id,
+            )
+            try:
+                self.repository.record_game_score(
+                    self._active_user.id, console_id, f"rom:{title.lower()}", 0
+                )
+            except Exception:
+                pass
+
+        self.retroarch_view.set_session_state(False)
+        self.games_view.update_active_profile(
+            self._active_profile, pretest_passed_for_load=False
+        )
+        self.stats_view.refresh()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+        if with_gestures and self._active_temp_session is not None:
+            self._finalize_temporary_session()
+
+    def _on_game_closed(self, _score_key: str, _score: int, mode: str) -> None:
+        self._minigame_focus_timer.stop()
+        self._minigame_with_gestures = False
+        self._active_game_window = None
+        self._last_live_state = None
+        self._pretest_verified_for_next_launch = False
+        self.vision.manager.set_foreground_guard(None)
+        self.vision.enter_standby()
+        self.overlay.force_close()
+        if _score_key:
+            try:
+                self.repository.record_game_score(
+                    self._active_user.id, "prototipo", _score_key, int(_score)
+                )
+            except Exception:
+                pass
+        self.games_view.update_active_profile(
+            self._active_profile, pretest_passed_for_load=False
+        )
+        self.games_view.refresh_scores()
+        self.stats_view.refresh()
+
+        if mode == "gestos" and self._active_temp_session is not None:
+            self._finalize_temporary_session()
+        else:
+            self._active_temp_session = None
+
+    def _available_games_for_console(self, console_id: str) -> list[tuple[str, str]]:
+        if console_id == "prototipo":
+            return [(d.id, d.title) for d in MINIGAME_CATALOG]
+        roms = self.retroarch_view.roms_by_console.get(console_id, [])
+        return [(f"rom:{r.title.lower()}", r.title) for r in roms]
+
+    def _finalize_temporary_session(self) -> None:
+        if self._active_temp_session is None:
+            return
+        temp_profile, console_id, game_id, game_title = self._active_temp_session
+        self._active_temp_session = None
+
+        dlg = TemporaryConfigPostDialog(
+            console_id=console_id,
+            current_game_id=game_id,
+            current_game_title=game_title,
+            available_games=self._available_games_for_console(console_id),
+            library=self.library,
+            parent=self,
+        )
+        if dlg.exec() != TemporaryConfigPostDialog.Accepted:
+            self._autoload_first_compatible_profile()
+            return
+
+        dec = dlg.decision
+        if dec.action == "discard":
+            self._autoload_first_compatible_profile()
+            return
+
+        if dec.action == "replace_general":
+            gen = self.library.get_general_config(console_id)
+            target_path = gen[0] if gen is not None else None
+            gen_name = gen[1].name if gen is not None else "Configuración General"
+            saved_prof = temp_profile.clone(
+                name=gen_name, is_general=True, is_temporary=False
+            )
+            saved_path = save_calibration(
+                saved_prof,
+                path=target_path,
+                directory=self.calibrations_dir,
+                overwrite=True,
+            )
+            saved_prof = self.library.set_general_config(console_id, saved_path, saved_prof)
+            self._sync_profile_to_db(saved_prof)
+            self._set_active_profile(saved_prof, saved_path, require_pretest=True)
+        elif dec.action in ("save_current", "save_multiple"):
+            saved_prof = temp_profile.clone(
+                name=dec.config_name, is_general=False, is_temporary=False
+            )
+            saved_path = save_calibration(
+                saved_prof, directory=self.calibrations_dir, overwrite=False
+            )
+            self._sync_profile_to_db(saved_prof)
+            for gid, gtitle in dec.selected_games:
+                self.library.assign_config_to_game(
+                    console_id, gid, gtitle, saved_prof.name
+                )
+                self._sync_assignment_to_db(console_id, gid, saved_prof.name)
+            self._set_active_profile(saved_prof, saved_path, require_pretest=True)
+
+        self._refresh_console_general_indicators()
+        self.profiles_view.refresh()
+        self.games_view.refresh_console_configs()
+        self.retroarch_view.refresh_profiles()
+
+    def _clear_camera_warning_if_healthy(self) -> None:
+        """Limpia el estado de error de cámara y oculta el banner amarillo cuando llegan frames reales."""
+        self._camera_error_active = False
+        if self._env_report is None or (
+            self._env_report.os_supported and self._env_report.model_available
+        ):
+            self.home_view.set_environment_warning(None)
+            self.games_view.set_environment_warning(None)
+
+    def _on_camera_ready(self) -> None:
+        self._clear_camera_warning_if_healthy()
+
+    def _on_camera_error(self, message: str) -> None:
+        self._camera_error_active = True
+        msg = f"Problema de cámara: {message}. Modo «Jugar sin gestos» disponible."
+        self.home_view.set_environment_warning(msg)
+        self.games_view.set_environment_warning(msg)
+
+    def closeEvent(self, event) -> None:
+        self._retroarch_poll_timer.stop()
+        self._minigame_focus_timer.stop()
+        self._diagnostics_tester_active = False
+        self._activations_monitor_active = False
+        self.vision.manager.set_foreground_guard(None)
+        if self._retroarch_launcher is not None:
+            self._retroarch_launcher.stop()
+        if self._active_game_window is not None:
+            self._active_game_window.close()
+        self.calibration_view.deactivate()
+        self.vision.stop_camera(wait_timeout_s=1.5)
+        self.overlay.force_close()
+        if self._owns_db_manager:
+            self.db_manager.close()
+        super().closeEvent(event)

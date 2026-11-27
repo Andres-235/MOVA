@@ -1,0 +1,82 @@
+{
+  "profiles": {
+    "default": {
+      "snake": {
+        "best_score": 50,
+        "sessions_gestos": 9,
+        "sessions_sin_gestos": 1
+      },
+      "game_2048": {
+        "best_score": 1256,
+        "sessions_gestos": 0,
+        "sessions_sin_gestos": 2
+      },
+      "sokoban": {
+        "best_score": 900,
+        "sessions_gestos": 2,
+        "sessions_sin_gestos": 3
+      },
+      "pong": {
+        "best_score": 10,
+        "sessions_gestos": 3,
+        "sessions_sin_gestos": 1
+      },
+      "tictactoe": {
+        "best_score": 400,
+        "sessions_gestos": 3,
+        "sessions_sin_gestos": 1
+      },
+      "retroarch_atari2600_sheepitup_ntsc": {
+        "best_score": 0,
+        "sessions_gestos": 3,
+        "sessions_sin_gestos": 2
+      }
+    },
+    "config2": {
+      "snake": {
+        "best_score": 0,
+        "sessions_gestos": 2,
+        "sessions_sin_gestos": 0
+      },
+      "pong": {
+        "best_score": 20,
+        "sessions_gestos": 2,
+        "sessions_sin_gestos": 0
+      },
+      "tictactoe": {
+        "best_score": 300,
+        "sessions_gestos": 2,
+        "sessions_sin_gestos": 0
+      },
+      "game_2048": {
+        "best_score": 140,
+        "sessions_gestos": 1,
+        "sessions_sin_gestos": 0
+      },
+      "sokoban": {
+        "best_score": 400,
+        "sessions_gestos": 1,
+        "sessions_sin_gestos": 0
+      }
+    },
+    "sara": {
+      "sokoban": {
+        "best_score": 400,
+        "sessions_gestos": 2,
+        "sessions_sin_gestos": 0
+      },
+      "tictactoe": {
+        "best_score": 200,
+        "sessions_gestos": 2,
+        "sessions_sin_gestos": 0
+      }
+    },
+    "alejo": {
+      "snake": {
+        "best_score": 0,
+        "sessions_gestos": 4,
+        "sessions_sin_gestos": 0
+      }
+    }
+  }
+}
