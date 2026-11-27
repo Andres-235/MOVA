@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -51,6 +52,7 @@ from ui.theme.layout import (
     CONSOLE_GRADIENTS,
     tag_stylesheet,
 )
+from ui.widgets.avatar_wireframe import AvatarWireframeWidget
 from ui.widgets.console_bar import ConsoleQuickBar
 from ui.widgets.controller_diagram import ControllerDiagramWidget
 
@@ -90,6 +92,8 @@ class RetroArchView(QWidget):
         self._compatible_profiles: list[tuple[Path, CalibrationProfile, str]] = []
         self._no_gestures_mode: bool = False
         self._session_running: bool = False
+        self._avatar_preview_btn: str = ""
+        self._avatar_pill_buttons: dict[str, QPushButton] = {}
 
         self._build_ui()
         self.refresh_all()
@@ -297,7 +301,7 @@ class RetroArchView(QWidget):
 
         self.combo_profile = QComboBox()
         self.combo_profile.setMinimumHeight(38)
-        self.combo_profile.currentIndexChanged.connect(self._update_launch_buttons)
+        self.combo_profile.currentIndexChanged.connect(self._on_profile_combo_changed)
         gp_v.addWidget(self.combo_profile)
         lv.addWidget(self.gesture_panel)
 
@@ -335,6 +339,34 @@ class RetroArchView(QWidget):
         self.btn_toggle_fav.setCursor(Qt.PointingHandCursor)
         self.btn_toggle_fav.clicked.connect(self._on_toggle_selected_favorite)
         lv.addWidget(self.btn_toggle_fav)
+
+        # Tarjeta compacta «Guía visual del gesto» con AvatarWireframeWidget (Fase 4)
+        self.avatar_guide_card = QFrame(launch_card)
+        self.avatar_guide_card.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        ag_v = QVBoxLayout(self.avatar_guide_card)
+        ag_v.setContentsMargins(12, 10, 12, 12)
+        ag_v.setSpacing(8)
+
+        lbl_ag = QLabel("Guía visual del gesto", self.avatar_guide_card)
+        lbl_ag.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 13px; font-weight: 700; border: none;"
+        )
+        ag_v.addWidget(lbl_ag)
+
+        self.avatar_preview = AvatarWireframeWidget(self.avatar_guide_card, compact=True)
+        self.avatar_preview.setMinimumHeight(185)
+        self.avatar_preview.setMaximumHeight(205)
+        ag_v.addWidget(self.avatar_preview)
+
+        self._avatar_pills_host = QWidget(self.avatar_guide_card)
+        self._avatar_pills_grid = QGridLayout(self._avatar_pills_host)
+        self._avatar_pills_grid.setContentsMargins(0, 0, 0, 0)
+        self._avatar_pills_grid.setSpacing(5)
+        ag_v.addWidget(self._avatar_pills_host)
+        lv.addWidget(self.avatar_guide_card)
 
         lv.addStretch()
         split.addWidget(launch_card, stretch=1, alignment=Qt.AlignTop)
@@ -458,6 +490,91 @@ class RetroArchView(QWidget):
         self.combo_profile.blockSignals(False)
         self._refresh_general_banner()
         self._update_launch_buttons()
+        self._refresh_avatar_guide()
+
+    def _on_profile_combo_changed(self, _index: int = -1) -> None:
+        self._update_launch_buttons()
+        self._refresh_avatar_guide()
+
+    def _current_preview_profile(self) -> Optional[CalibrationProfile]:
+        choice = self.combo_profile.currentData()
+        if (
+            isinstance(choice, tuple)
+            and len(choice) == 2
+            and isinstance(choice[1], CalibrationProfile)
+        ):
+            return choice[1]
+        if self._compatible_profiles:
+            return self._compatible_profiles[0][1]
+        gen = self._library.get_general_config(self._selected_console)
+        return gen[1] if gen is not None else None
+
+    def _rebuild_avatar_pills(self) -> None:
+        while self._avatar_pills_grid.count():
+            item = self._avatar_pills_grid.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.deleteLater()
+        self._avatar_pill_buttons.clear()
+
+        ctrl = get_controller_profile(self._selected_console)
+        cols = 4 if len(ctrl.buttons) >= 8 else 3
+        for idx, btn_spec in enumerate(ctrl.buttons):
+            pb = QPushButton(btn_spec.name, self._avatar_pills_host)
+            pb.setCheckable(True)
+            pb.setCursor(Qt.PointingHandCursor)
+            pb.setStyleSheet(
+                f"QPushButton {{ background-color: {COLORS['bg_surface']}; "
+                f"color: {COLORS['text_secondary']}; border: 1px solid {COLORS['border']}; "
+                "border-radius: 7px; padding: 4px 5px; font-size: 11px; font-weight: 600; min-height: 24px; } "
+                f"QPushButton:checked {{ background-color: {COLORS['accent_soft']}; "
+                f"color: {COLORS['accent']}; border-color: {COLORS['accent']}; }} "
+                f"QPushButton:hover {{ border-color: {COLORS['accent']}; }}"
+            )
+            pb.clicked.connect(lambda _chk=False, bn=btn_spec.name: self._preview_gesture_button(bn))
+            self._avatar_pill_buttons[btn_spec.name] = pb
+            self._avatar_pills_grid.addWidget(pb, idx // cols, idx % cols)
+
+    def _refresh_avatar_guide(self) -> None:
+        prof = self._current_preview_profile()
+        ctrl = get_controller_profile(self._selected_console)
+        if not self._avatar_pill_buttons or set(self._avatar_pill_buttons.keys()) != {
+            b.name for b in ctrl.buttons
+        }:
+            self._rebuild_avatar_pills()
+
+        if prof is not None and prof.buttons:
+            labels_map = {
+                b: str(entry.get("label", ""))
+                for b, entry in prof.buttons.items()
+                if isinstance(entry, dict)
+            }
+            self.controller_diagram.set_console(self._selected_console, gesture_labels=labels_map)
+            target = self._avatar_preview_btn
+            if not target or target not in prof.buttons:
+                target = next(
+                    (b.name for b in ctrl.buttons if b.name in prof.buttons),
+                    ctrl.buttons[0].name,
+                )
+            self._preview_gesture_button(target)
+        else:
+            self._avatar_preview_btn = ""
+            for pb in self._avatar_pill_buttons.values():
+                pb.setChecked(False)
+            self.avatar_preview.set_neutral("Sin perfil calibrado")
+
+    def _preview_gesture_button(self, button_name: str) -> None:
+        self._avatar_preview_btn = button_name
+        for name, pb in self._avatar_pill_buttons.items():
+            pb.setChecked(name == button_name)
+        prof = self._current_preview_profile()
+        if prof is not None and button_name in prof.buttons:
+            entry = prof.buttons[button_name]
+            lbl = str(entry.get("label", button_name)) if isinstance(entry, dict) else button_name
+            self.avatar_preview.set_profile_button_gesture(prof, button_name, fallback_label=lbl)
+        else:
+            self.avatar_preview.set_neutral(f"{button_name}: sin calibrar")
 
     def select_console(self, console_id: str) -> None:
         cid = console_id.strip().lower()
@@ -498,6 +615,7 @@ class RetroArchView(QWidget):
             self.lbl_core_badge.setStyleSheet(tag_stylesheet("in"))
 
         self._populate_rom_list()
+        self._rebuild_avatar_pills()
         self.refresh_profiles()
 
     def select_game_by_id(self, game_id: str) -> None:

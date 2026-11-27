@@ -35,6 +35,7 @@ from games import MINIGAME_CATALOG, MiniGameDescriptor, ScoreStore
 from recognition.library import ConfigurationLibrary
 from recognition.storage import CalibrationProfile
 from ui.theme.layout import COLORS, cover_gradient, tag_stylesheet
+from ui.widgets.avatar_wireframe import AvatarWireframeWidget
 from ui.widgets.console_bar import ConsoleQuickBar
 from ui.widgets.console_card import GameCoverCard
 from ui.widgets.controller_diagram import ControllerDiagramWidget
@@ -73,6 +74,9 @@ class GamesView(QWidget):
         self._has_active_profile: bool = False
         self._selected_game_id: str = MINIGAME_CATALOG[0].id
         self._saved_configs: list[tuple[Path, CalibrationProfile]] = []
+        self._active_profile_obj: Optional[CalibrationProfile] = None
+        self._avatar_preview_btn: str = ""
+        self._avatar_pill_buttons: dict[str, QPushButton] = {}
         self._build_ui()
         self._select_game(self._selected_game_id)
 
@@ -309,6 +313,7 @@ class GamesView(QWidget):
 
         self.combo_config = QComboBox()
         self.combo_config.setMinimumHeight(38)
+        self.combo_config.currentIndexChanged.connect(lambda _: self._refresh_avatar_guide())
         gc_v.addWidget(self.combo_config)
 
         # Sensibilidad rápida
@@ -389,8 +394,55 @@ class GamesView(QWidget):
         self.lbl_cfg_title.setProperty("role", "muted")
         sv.addWidget(self.lbl_cfg_title)
 
+        # Tarjeta compacta «Guía visual del gesto» con AvatarWireframeWidget (Fase 4)
+        self.avatar_guide_card = QFrame(side_panel)
+        self.avatar_guide_card.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        ag_v = QVBoxLayout(self.avatar_guide_card)
+        ag_v.setContentsMargins(12, 10, 12, 12)
+        ag_v.setSpacing(8)
+
+        lbl_ag = QLabel("Guía visual del gesto", self.avatar_guide_card)
+        lbl_ag.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 13px; font-weight: 700; border: none;"
+        )
+        ag_v.addWidget(lbl_ag)
+
+        self.avatar_preview = AvatarWireframeWidget(self.avatar_guide_card, compact=True)
+        self.avatar_preview.setMinimumHeight(185)
+        self.avatar_preview.setMaximumHeight(205)
+        ag_v.addWidget(self.avatar_preview)
+
+        self._avatar_pills_grid = QGridLayout()
+        self._avatar_pills_grid.setSpacing(5)
+        ctrl_proto = get_controller_profile("prototipo")
+        for idx, btn_spec in enumerate(ctrl_proto.buttons):
+            pb = QPushButton(btn_spec.name, self.avatar_guide_card)
+            pb.setCheckable(True)
+            pb.setCursor(Qt.PointingHandCursor)
+            pb.setStyleSheet(
+                f"QPushButton {{ background-color: {COLORS['bg_surface']}; "
+                f"color: {COLORS['text_secondary']}; border: 1px solid {COLORS['border']}; "
+                "border-radius: 7px; padding: 4px 6px; font-size: 11.5px; font-weight: 600; min-height: 24px; } "
+                f"QPushButton:checked {{ background-color: {COLORS['accent_soft']}; "
+                f"color: {COLORS['accent']}; border-color: {COLORS['accent']}; }} "
+                f"QPushButton:hover {{ border-color: {COLORS['accent']}; }}"
+            )
+            pb.clicked.connect(lambda _chk=False, bn=btn_spec.name: self._preview_gesture_button(bn))
+            self._avatar_pill_buttons[btn_spec.name] = pb
+            self._avatar_pills_grid.addWidget(pb, idx // 3, idx % 3)
+        ag_v.addLayout(self._avatar_pills_grid)
+        sv.addWidget(self.avatar_guide_card)
+
         sv.addStretch(1)
         two_col.addWidget(side_panel, stretch=1, alignment=Qt.AlignTop)
+
+        if hasattr(self.controller_diagram, "button_clicked"):
+            self.controller_diagram.button_clicked.connect(self._preview_gesture_button)
+        elif hasattr(self.controller_diagram, "button_selected"):
+            self.controller_diagram.button_selected.connect(self._preview_gesture_button)
 
         root.addLayout(two_col)
         scroll.setWidget(content)
@@ -538,6 +590,56 @@ class GamesView(QWidget):
         self.combo_config.addItem("⚡ Configuración temporal", "__temp__")
         self.combo_config.blockSignals(False)
         self._preselect_last_config_for_game(self._selected_game_id)
+        self._refresh_avatar_guide()
+
+    def _current_preview_profile(self) -> Optional[CalibrationProfile]:
+        choice = self.combo_config.currentData()
+        if (
+            isinstance(choice, tuple)
+            and len(choice) == 2
+            and isinstance(choice[1], CalibrationProfile)
+        ):
+            return choice[1]
+        if self._active_profile_obj is not None and self._active_profile_obj.console == "prototipo":
+            return self._active_profile_obj
+        if self._saved_configs:
+            return self._saved_configs[0][1]
+        return None
+
+    def _refresh_avatar_guide(self) -> None:
+        prof = self._current_preview_profile()
+        ctrl = get_controller_profile("prototipo")
+        if prof is not None and prof.buttons:
+            labels_map = {
+                b: str(entry.get("label", ""))
+                for b, entry in prof.buttons.items()
+                if isinstance(entry, dict)
+            }
+            self.controller_diagram.set_console("prototipo", gesture_labels=labels_map)
+            target = self._avatar_preview_btn
+            if not target or target not in prof.buttons:
+                target = next(
+                    (b.name for b in ctrl.buttons if b.name in prof.buttons),
+                    ctrl.buttons[0].name,
+                )
+            self._preview_gesture_button(target)
+        else:
+            self._avatar_preview_btn = ""
+            for pb in self._avatar_pill_buttons.values():
+                pb.setChecked(False)
+            self.avatar_preview.set_neutral("Calibra un perfil para ver gestos")
+
+    def _preview_gesture_button(self, button_name: str) -> None:
+        self._avatar_preview_btn = button_name
+        for name, pb in self._avatar_pill_buttons.items():
+            pb.setChecked(name == button_name)
+        prof = self._current_preview_profile()
+        if prof is not None and button_name in prof.buttons:
+            entry = prof.buttons[button_name]
+            lbl = str(entry.get("label", button_name)) if isinstance(entry, dict) else button_name
+            self.avatar_preview.set_profile_button_gesture(prof, button_name, fallback_label=lbl)
+        else:
+            self.avatar_preview.set_neutral(f"{button_name}: sin calibrar")
 
     def _preselect_last_config_for_game(self, game_id: str) -> None:
         if self._library is None or not self._saved_configs:
@@ -599,6 +701,7 @@ class GamesView(QWidget):
         profile: Optional[CalibrationProfile],
         pretest_passed_for_load: bool = False,
     ) -> None:
+        self._active_profile_obj = profile
         if profile is None:
             self._has_active_profile = False
             self._active_profile_name = "default"

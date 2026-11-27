@@ -1331,6 +1331,7 @@ class MainWindow(QMainWindow):
             self._refresh_console_general_indicators()
             self._refresh_retroarch_summaries()
             self.home_view.refresh_favorites()
+            self.home_view.refresh_continue_playing()
         elif key == "library":
             self.library_view.refresh()
         elif key == "favs":
@@ -2140,6 +2141,7 @@ class MainWindow(QMainWindow):
 
         self._active_minigame_id = desc.id
         self._active_minigame_title = desc.title
+        self.home_view.record_recent_game("prototipo", desc.id, desc.title)
 
         hold_ms = (
             self._active_profile.hold_confirm_ms
@@ -2332,6 +2334,9 @@ class MainWindow(QMainWindow):
         self._retroarch_session_title = rom_path.stem
         self._retroarch_session_console = console_id
         self._retroarch_session_game_id = f"rom:{rom_path.stem.lower()}"
+        self.home_view.record_recent_game(
+            console_id, self._retroarch_session_game_id, rom_path.stem
+        )
 
         launcher = RetroArchLauncher(
             sink=self.vision.sink,
@@ -2451,6 +2456,9 @@ class MainWindow(QMainWindow):
             self._active_profile, pretest_passed_for_load=False
         )
         self.stats_view.refresh()
+        if console_id and title:
+            self.home_view.record_recent_game(console_id, f"rom:{title.lower()}", title)
+        self.home_view.refresh_continue_playing()
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -2479,6 +2487,11 @@ class MainWindow(QMainWindow):
         )
         self.games_view.refresh_scores()
         self.stats_view.refresh()
+        if self._active_minigame_id:
+            self.home_view.record_recent_game(
+                "prototipo", self._active_minigame_id, self._active_minigame_title
+            )
+        self.home_view.refresh_continue_playing()
 
         if mode == "gestos" and self._active_temp_session is not None:
             self._finalize_temporary_session()

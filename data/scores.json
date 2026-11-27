@@ -13,7 +13,7 @@
       },
       "sokoban": {
         "best_score": 900,
-        "sessions_gestos": 3,
+        "sessions_gestos": 4,
         "sessions_sin_gestos": 3
       },
       "pong": {
@@ -22,8 +22,8 @@
         "sessions_sin_gestos": 1
       },
       "tictactoe": {
-        "best_score": 400,
-        "sessions_gestos": 3,
+        "best_score": 1100,
+        "sessions_gestos": 4,
         "sessions_sin_gestos": 1
       },
       "retroarch_atari2600_sheepitup_ntsc": {

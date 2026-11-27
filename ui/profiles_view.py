@@ -56,6 +56,7 @@ from ui.theme.layout import (
     render_svg_icon,
     tag_stylesheet,
 )
+from ui.widgets.avatar_wireframe import AvatarWireframeWidget
 
 
 class ProfilesView(QWidget):
@@ -453,18 +454,22 @@ class ProfilesView(QWidget):
 
         v.addWidget(header_row_w)
 
-        # Cuerpo desplegable: tabla ordenada de 3 columnas (Botón | Etiqueta del gesto | Recalibrar)
+        # Cuerpo desplegable: tabla ordenada de 3 columnas (izquierda) + vista previa del avatar (derecha)
         body = QWidget(card)
         bv = QVBoxLayout(body)
         bv.setContentsMargins(6, 8, 6, 6)
-        bv.setSpacing(8)
+        bv.setSpacing(10)
 
         div = QFrame(body)
         div.setFixedHeight(1)
         div.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
         bv.addWidget(div)
 
-        table = QGridLayout()
+        body_split = QHBoxLayout()
+        body_split.setSpacing(16)
+
+        table_host = QWidget(body)
+        table = QGridLayout(table_host)
         table.setContentsMargins(6, 4, 6, 4)
         table.setHorizontalSpacing(14)
         table.setVerticalSpacing(6)
@@ -473,7 +478,7 @@ class ProfilesView(QWidget):
         table.setColumnStretch(2, 2)
 
         for col, htxt in enumerate(("BOTÓN", "ETIQUETA DEL GESTO", "ACCIÓN")):
-            hl = QLabel(htxt, body)
+            hl = QLabel(htxt, table_host)
             hl.setStyleSheet(
                 f"color: {COLORS['text_muted']}; font-size: 11px; font-weight: 700; "
                 "letter-spacing: 0.8px; border: none;"
@@ -481,6 +486,36 @@ class ProfilesView(QWidget):
             align = Qt.AlignRight if col == 2 else Qt.AlignLeft
             table.addWidget(hl, 0, col, alignment=align)
 
+        # Panel lateral compacto del avatar wireframe (sin encender cámara)
+        preview_card = QFrame(body)
+        preview_card.setMinimumWidth(220)
+        preview_card.setMaximumWidth(260)
+        preview_card.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        pc_v = QVBoxLayout(preview_card)
+        pc_v.setContentsMargins(10, 10, 10, 10)
+        pc_v.setSpacing(6)
+
+        lbl_pv_hdr = QLabel("Vista previa del gesto", preview_card)
+        lbl_pv_hdr.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 11.5px; font-weight: 700; border: none;"
+        )
+        pc_v.addWidget(lbl_pv_hdr)
+
+        avatar_preview = AvatarWireframeWidget(preview_card, compact=True)
+        avatar_preview.setMinimumHeight(200)
+        pc_v.addWidget(avatar_preview, stretch=1)
+
+        row_selector_btns: dict[str, QPushButton] = {}
+
+        def _select_preview_row(bname: str, lbl_txt: str) -> None:
+            for k, sb in row_selector_btns.items():
+                sb.setChecked(k == bname)
+            avatar_preview.set_profile_button_gesture(prof, bname, fallback_label=lbl_txt)
+
+        first_preview: Optional[tuple[str, str]] = None
         for row_idx, btn in enumerate(ctrl.buttons, start=1):
             entry = prof.buttons.get(btn.name)
             has_samples = isinstance(entry, dict) and bool(entry.get("samples"))
@@ -490,21 +525,37 @@ class ProfilesView(QWidget):
             else:
                 lbl_text = "(pendiente de calibrar)"
                 lbl_color = COLORS["warning"]
+            if first_preview is None:
+                first_preview = (btn.name, lbl_text if has_samples else "")
 
-            lbl_btn = QLabel(btn.name, body)
-            lbl_btn.setStyleSheet(
-                f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; border: none;"
+            btn_sel = QPushButton(btn.name, table_host)
+            btn_sel.setCheckable(True)
+            btn_sel.setCursor(Qt.PointingHandCursor)
+            btn_sel.setMinimumHeight(38)
+            btn_sel.setToolTip(f"Previsualizar el gesto de «{btn.name}» en el avatar")
+            btn_sel.setStyleSheet(
+                "QPushButton { background-color: transparent; "
+                f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
+                "border-radius: 8px; padding: 4px 10px; font-size: 14px; font-weight: 700; "
+                "text-align: left; min-height: 38px; } "
+                f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; }} "
+                f"QPushButton:checked {{ background-color: {COLORS['accent_soft']}; color: {COLORS['accent']}; }} "
+                f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
             )
-            table.addWidget(lbl_btn, row_idx, 0, alignment=Qt.AlignVCenter | Qt.AlignLeft)
+            btn_sel.clicked.connect(
+                lambda _chk=False, bn=btn.name, lt=(lbl_text if has_samples else ""): _select_preview_row(bn, lt)
+            )
+            row_selector_btns[btn.name] = btn_sel
+            table.addWidget(btn_sel, row_idx, 0, alignment=Qt.AlignVCenter | Qt.AlignLeft)
 
-            lbl_gest = QLabel(lbl_text, body)
+            lbl_gest = QLabel(lbl_text, table_host)
             lbl_gest.setWordWrap(True)
             lbl_gest.setStyleSheet(
                 f"color: {lbl_color}; font-size: 14px; font-weight: 500; border: none;"
             )
             table.addWidget(lbl_gest, row_idx, 1, alignment=Qt.AlignVCenter | Qt.AlignLeft)
 
-            rb = QPushButton("Recalibrar", body)
+            rb = QPushButton("Recalibrar", table_host)
             rb.setEnabled(compat)
             rb.setCursor(Qt.PointingHandCursor)
             rb.setMinimumHeight(38)
@@ -522,8 +573,17 @@ class ProfilesView(QWidget):
             )
             table.addWidget(rb, row_idx, 2, alignment=Qt.AlignVCenter | Qt.AlignRight)
 
-        bv.addLayout(table)
+        if first_preview is not None:
+            _select_preview_row(first_preview[0], first_preview[1])
+        else:
+            avatar_preview.set_neutral("Sin botones")
+
+        body_split.addWidget(table_host, stretch=5)
+        body_split.addWidget(preview_card, stretch=3, alignment=Qt.AlignTop)
+        bv.addLayout(body_split)
         body.setVisible(is_expanded)
+        if not is_expanded:
+            avatar_preview.stop_animation()
         v.addWidget(body)
 
         def _toggle_card() -> None:
@@ -532,8 +592,10 @@ class ProfilesView(QWidget):
             self._user_toggled_keys.add(pkey)
             if now_open:
                 self._expanded_keys.add(pkey)
+                avatar_preview.resume_animation()
             else:
                 self._expanded_keys.discard(pkey)
+                avatar_preview.stop_animation()
             btn_toggle.setIcon(
                 render_svg_icon(
                     SVG_ICONS["chevron_down"] if now_open else SVG_ICONS["chevron_right"],

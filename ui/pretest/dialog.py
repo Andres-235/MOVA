@@ -43,6 +43,7 @@ from ui.pretest.controller import (
 )
 from ui.theme.layout import COLORS, bgr_frame_to_qpixmap
 from ui.vision_service import VisionService
+from ui.widgets.avatar_wireframe import AvatarWireframeWidget
 
 
 class PreTestView(QWidget):
@@ -91,6 +92,7 @@ class PreTestView(QWidget):
         self._vision_connected: bool = False
         self._result_code: int = self.Rejected
         self._modal_loop: Optional[QEventLoop] = None
+        self._last_avatar_key: Optional[tuple] = None
         self.controller: Optional[PreTestController] = None
 
         self._build_ui()
@@ -369,25 +371,27 @@ class PreTestView(QWidget):
         gc_l.setSpacing(10)
 
         self.avatar_slot = QFrame(self.guide_card)
-        self.avatar_slot.setMinimumHeight(170)
-        self.avatar_slot.setStyleSheet(
-            f"QFrame {{ background-color: {COLORS['bg_root']}; "
-            f"border: 1px dashed {COLORS['border_strong']}; border-radius: 10px; }}"
-        )
+        self.avatar_slot.setMinimumHeight(216)
+        self.avatar_slot.setStyleSheet("QFrame { background: transparent; border: none; }")
         av_l = QVBoxLayout(self.avatar_slot)
-        av_l.setContentsMargins(14, 14, 14, 14)
-        av_l.setAlignment(Qt.AlignCenter)
+        av_l.setContentsMargins(0, 0, 0, 0)
+        av_l.setSpacing(6)
+
+        self.avatar_widget = AvatarWireframeWidget(self.avatar_slot, compact=True)
+        self.avatar_widget.setMinimumHeight(200)
+        av_l.addWidget(self.avatar_widget, stretch=1)
+
         self.lbl_guide_cue = QLabel("Pose neutral", self.avatar_slot)
         self.lbl_guide_cue.setAlignment(Qt.AlignCenter)
         self.lbl_guide_cue.setStyleSheet(
-            f"color: {COLORS['accent']}; font-size: 17px; font-weight: 800; border: none;"
+            f"color: {COLORS['accent']}; font-size: 15px; font-weight: 800; border: none;"
         )
         av_l.addWidget(self.lbl_guide_cue)
         self.lbl_guide_subcue = QLabel("Mira al frente en reposo", self.avatar_slot)
         self.lbl_guide_subcue.setAlignment(Qt.AlignCenter)
         self.lbl_guide_subcue.setWordWrap(True)
         self.lbl_guide_subcue.setStyleSheet(
-            f"color: {COLORS['text_secondary']}; font-size: 13px; border: none;"
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; border: none;"
         )
         av_l.addWidget(self.lbl_guide_subcue)
         gc_l.addWidget(self.avatar_slot)
@@ -571,6 +575,7 @@ class PreTestView(QWidget):
         self._keep_camera_alive = False
         self._neutral_samples = []
         self._last_action_state = None
+        self._last_avatar_key = None
         self._result_code = self.Rejected
 
         try:
@@ -664,6 +669,8 @@ class PreTestView(QWidget):
     def _disconnect_vision(self) -> None:
         if hasattr(self, "_tick_timer"):
             self._tick_timer.stop()
+        if hasattr(self, "avatar_widget"):
+            self.avatar_widget.stop_animation()
         if self._vision_connected and self.vision is not None:
             self._vision_connected = False
             for sig, slot in (
@@ -791,6 +798,10 @@ class PreTestView(QWidget):
             self.lbl_guide_instruction.setText(
                 "Estamos comprobando que tu encuadre y expresión en reposo coincidan con la configuración guardada."
             )
+            av_key = (st.phase, "", "")
+            if av_key != self._last_avatar_key:
+                self._last_avatar_key = av_key
+                self.avatar_widget.set_neutral("Mira al frente en reposo")
             return
 
         if st.phase == PreTestPhase.NEUTRAL_INCOMPATIBLE:
@@ -822,6 +833,8 @@ class PreTestView(QWidget):
             )
             self.progress_time.setValue(0)
             self.progress_time.setFormat("Ajuste requerido")
+            self.avatar_widget.stop_animation()
+            self._last_avatar_key = None
             return
 
         if st.phase == PreTestPhase.WAITING_GESTURE and st.current_button is not None:
@@ -864,6 +877,12 @@ class PreTestView(QWidget):
                 f"Realiza el gesto «{st.current_label}» para activar {st.current_button} y "
                 "mantenlo un instante hasta ver el destello verde «¡Reconocido!»."
             )
+            av_key = ("gesture", st.current_button, st.current_label)
+            if av_key != self._last_avatar_key:
+                self._last_avatar_key = av_key
+                self.avatar_widget.set_profile_button_gesture(
+                    self.profile, st.current_button, fallback_label=st.current_label
+                )
             return
 
         if st.phase == PreTestPhase.RECOGNIZED_FLASH and st.current_button is not None:
@@ -955,6 +974,8 @@ class PreTestView(QWidget):
             )
             self.right_scroll.show()
             self.failure_options_panel.show()
+            self.avatar_widget.stop_animation()
+            self._last_avatar_key = None
 
     # ------------------------------------------------------------------
     # Handlers de las 4 opciones tras fallar 2 intentos + recuperación neutral
