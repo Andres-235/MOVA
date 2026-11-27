@@ -81,7 +81,7 @@ from ui.home_view import HomeView
 from ui.library_view import LibraryView
 from ui.play_config_dialog import TemporaryConfigPostDialog
 from ui.pretest.controller import AttemptCounterStore
-from ui.pretest.dialog import PreTestDialog
+from ui.pretest.dialog import PreTestDialog, PreTestView
 from ui.profiles_view import ProfilesView
 from ui.retroarch_view import RetroArchView
 from ui.settings_view import SettingsView
@@ -274,6 +274,7 @@ class _CollapsibleSidebarNav(QFrame):
         self._avatar_wrap.setFixedSize(36, 36)
         self._avatar_wrap.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._lbl_avatar = QLabel("J", self._avatar_wrap)
+        self.lbl_avatar = self._lbl_avatar
         self._lbl_avatar.setGeometry(0, 0, 34, 34)
         self._lbl_avatar.setAlignment(Qt.AlignCenter)
         self._lbl_avatar.setStyleSheet(
@@ -296,11 +297,13 @@ class _CollapsibleSidebarNav(QFrame):
         ut_lay.setContentsMargins(0, 0, 0, 0)
         ut_lay.setSpacing(1)
         self._lbl_user_name = QLabel(self._user_name, self._user_text_wrap)
+        self.lbl_user_name = self._lbl_user_name
         self._lbl_user_name.setStyleSheet(
             f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; "
             "border: none; background: transparent;"
         )
         self._lbl_user_role = QLabel("Invitado", self._user_text_wrap)
+        self.lbl_user_role = self._lbl_user_role
         self._lbl_user_role.setStyleSheet(
             f"color: {COLORS['text_muted']}; font-size: 12px; "
             "border: none; background: transparent;"
@@ -588,6 +591,12 @@ class MainWindow(QMainWindow):
 
         self._pending_play: Optional[_PendingPlayContext] = None
         self._current_pretest_ctx: Optional[_PendingPlayContext] = None
+        self._pretest_launch_game_id: Optional[str] = None
+        self._pretest_keep_camera_on_approve: bool = False
+        self._pretest_return_page: str = "home"
+        self._pretest_profile: Optional[CalibrationProfile] = None
+        self._pretest_profile_path: Optional[Path] = None
+        self._pretest_suggested_version: str = ""
         self._pending_new_version_ctx: Optional[_PendingPlayContext] = None
         self._active_temp_session: Optional[tuple[CalibrationProfile, str, str, str]] = None
 
@@ -658,6 +667,11 @@ class MainWindow(QMainWindow):
         self.activations_view = ActivationsView(parent=self.stack, library=self.library)
         self.settings_view = SettingsView(parent=self.stack)
         self.diagnostics_view = DiagnosticsView(parent=self.stack)
+        self.pretest_view = PreTestView(
+            vision=self.vision,
+            overlay=self.overlay,
+            parent=self.stack,
+        )
 
         idx_home = self.stack.addWidget(self.home_view)
         idx_profiles = self.stack.addWidget(self.profiles_view)
@@ -670,6 +684,7 @@ class MainWindow(QMainWindow):
             "configs": idx_profiles,
             "profiles": idx_profiles,  # Alias de compatibilidad
             "calibrate": self.stack.addWidget(self.calibration_view),
+            "pretest": self.stack.addWidget(self.pretest_view),
             "favs": self.stack.addWidget(self.favorites_view),
             "stats": self.stack.addWidget(self.stats_view),
             "activations": self.stack.addWidget(self.activations_view),
@@ -768,6 +783,21 @@ class MainWindow(QMainWindow):
         self.activations_view.live_monitor_toggled.connect(self._on_activations_monitor_toggled)
         self.activations_view.console_selected.connect(self._on_activations_console_selected)
         self.activations_view.config_selected.connect(self._on_activations_config_selected)
+
+        # Prueba previa integrada en QStackedWidget (Fase 2)
+        self.pretest_view.approved_finished.connect(self._on_pretest_approved)
+        self.pretest_view.cancelled_requested.connect(self._on_pretest_cancelled)
+        self.pretest_view.no_gestures_requested.connect(self._on_pretest_no_gestures)
+        self.pretest_view.sensitivity_changed.connect(self._on_sensitivity_changed)
+        self.pretest_view.recalibrate_button_chosen.connect(self._on_pretest_recal_single)
+        self.pretest_view.recalibrate_button_new_version_chosen.connect(
+            self._on_pretest_recal_new_version
+        )
+        self.pretest_view.recalibrate_full_profile_requested.connect(self._on_pretest_recal_full)
+        self.pretest_view.choose_other_profile_requested.connect(self._on_pretest_choose_other)
+        self.pretest_view.recalibrate_new_profile_requested.connect(
+            self._on_pretest_recal_new_profile
+        )
 
         # Ajustes
         self.settings_view.sensitivity_changed.connect(self._on_sensitivity_changed)
@@ -953,6 +983,7 @@ class MainWindow(QMainWindow):
         if self._activations_monitor_active:
             self._stop_activations_monitor(stop_camera=False)
         self.calibration_view.deactivate()
+        self.pretest_view.deactivate()
         self.overlay.force_close()
         if self._active_game_window is not None:
             self._active_game_window.close()
@@ -1270,6 +1301,14 @@ class MainWindow(QMainWindow):
                 and not self._is_retroarch_running()
             ):
                 self.vision.enter_standby()
+        if cur_idx == self._page_indices["pretest"] and key != "pretest":
+            self.pretest_view.deactivate()
+            if (
+                not keep_camera_active
+                and self._active_game_window is None
+                and not self._is_retroarch_running()
+            ):
+                self.vision.enter_standby()
         if (
             cur_idx == self._page_indices["diagnostics"]
             and key != "diagnostics"
@@ -1446,6 +1485,7 @@ class MainWindow(QMainWindow):
             self._stop_activations_monitor(stop_camera=False)
             self.vision.manager.set_foreground_guard(None)
             self.calibration_view.deactivate()
+            self.pretest_view.deactivate()
             self.vision.stop_camera(wait_timeout_s=1.5)
             self.overlay.force_close()
             if self._active_game_window is not None:
@@ -1792,6 +1832,7 @@ class MainWindow(QMainWindow):
         self.overlay.set_sensitivity_value(threshold)
         self.diagnostics_view.set_sensitivity_value(threshold)
         self.settings_view.set_sensitivity_value(threshold)
+        self.pretest_view.set_sensitivity_value(threshold)
         if (
             self._active_profile is not None
             and not self._active_profile.is_temporary
@@ -1873,21 +1914,9 @@ class MainWindow(QMainWindow):
     ) -> None:
         self._set_active_profile(profile, path, require_pretest=True)
         self._current_pretest_ctx = ctx
-        approved = self._run_pretest_dialog(
+        self._run_pretest_dialog(
             launch_game_id=None, play_ctx=ctx, keep_camera_on_approve=True
         )
-        self._current_pretest_ctx = None
-        if approved:
-            if profile.is_temporary:
-                self._active_temp_session = (
-                    profile,
-                    ctx.console_id,
-                    ctx.game_id,
-                    ctx.game_title,
-                )
-            else:
-                self._active_temp_session = None
-            self._launch_context(ctx, with_gestures=True)
 
     def _launch_context(self, ctx: _PendingPlayContext, with_gestures: bool) -> None:
         if ctx.console_id == "prototipo" or ctx.rom_path is None:
@@ -1898,11 +1927,18 @@ class MainWindow(QMainWindow):
             )
 
     # ------------------------------------------------------------------
-    # Prueba previa obligatoria (B7) y lanzamiento de minijuegos
+    # Prueba previa obligatoria integrada en QStackedWidget (B7, Fase 2)
     # ------------------------------------------------------------------
 
     def _on_manual_pretest_requested(self) -> None:
         self._run_pretest_dialog(launch_game_id=None)
+
+    def _current_page_key(self) -> str:
+        cur = self.stack.currentIndex()
+        for k, idx in self._page_indices.items():
+            if idx == cur and k not in ("consoles", "profiles"):
+                return k
+        return "home"
 
     def _run_pretest_dialog(
         self,
@@ -1933,63 +1969,148 @@ class MainWindow(QMainWindow):
         )
         ctx = play_ctx or self._current_pretest_ctx
 
-        dlg = PreTestDialog(
+        cur_key = self._current_page_key()
+        if cur_key not in ("pretest", "calibrate"):
+            self._pretest_return_page = cur_key
+        elif ctx is not None:
+            self._pretest_return_page = (
+                "retroarch" if ctx.console_id in CONSOLE_EMULATOR_SPECS else "games"
+            )
+        else:
+            self._pretest_return_page = (
+                "retroarch" if profile_console in CONSOLE_EMULATOR_SPECS else "games"
+            )
+
+        self._current_pretest_ctx = ctx
+        self._pretest_launch_game_id = launch_game_id
+        self._pretest_keep_camera_on_approve = bool(keep_camera_on_approve or ctx is not None)
+        self._pretest_profile = active_prof
+        self._pretest_profile_path = active_path
+        self._pretest_suggested_version = suggested_ver
+
+        # Mostrar Prueba Previa integrada dentro de MainWindow sin ventana modal flotante doble
+        self.overlay.force_close()
+        self.stack.setCurrentIndex(self._page_indices["pretest"])
+        self.pretest_view.start_session(
             profile=active_prof,
             vision=self.vision,
-            overlay=self.overlay,
             counter_store=self.attempt_counters,
             assigned_games=assigned_games,
             game_title=ctx.game_title if ctx is not None else "",
             suggested_version_name=suggested_ver,
-            parent=self,
+            overlay=self.overlay,
         )
-        dlg.recalibrate_button_chosen.connect(
-            lambda btn: self._on_recalibrate_single_button(
-                active_prof, active_path, btn, save_as_new_version=False
-            )
+        return True
+
+    def _on_pretest_approved(self) -> None:
+        self._pretest_verified_for_next_launch = True
+        self.games_view.update_active_profile(
+            self._active_profile, pretest_passed_for_load=True
         )
+        ctx = self._current_pretest_ctx
+        launch_game_id = self._pretest_launch_game_id
+        keep_cam = self._pretest_keep_camera_on_approve
+        prof = self._pretest_profile or self._active_profile
+        return_page = self._pretest_return_page
 
-        def _start_new_version(btn: str) -> None:
-            self._pending_new_version_ctx = ctx
-            self._on_recalibrate_single_button(
-                active_prof,
-                active_path,
-                btn,
-                save_as_new_version=True,
-                new_version_name=suggested_ver,
-            )
+        self._current_pretest_ctx = None
+        self._pretest_launch_game_id = None
+        self._pretest_keep_camera_on_approve = False
 
-        dlg.recalibrate_button_new_version_chosen.connect(_start_new_version)
-        dlg.recalibrate_full_profile_requested.connect(
-            lambda: self._open_full_calibration(
-                preset_name=active_prof.name,
-                console_id=profile_console,
-                existing_path=active_path,
-                is_general=active_prof.is_general,
-            )
-        )
-        dlg.choose_other_profile_requested.connect(lambda: self._navigate("configs"))
-        dlg.recalibrate_new_profile_requested.connect(
-            lambda cid=profile_console: self._open_full_calibration("", console_id=cid)
-        )
+        if ctx is not None:
+            target_page = "retroarch" if ctx.console_id in CONSOLE_EMULATOR_SPECS else "games"
+            self._navigate(target_page, keep_camera_active=True)
+            if prof is not None and prof.is_temporary:
+                self._active_temp_session = (
+                    prof,
+                    ctx.console_id,
+                    ctx.game_id,
+                    ctx.game_title,
+                )
+            else:
+                self._active_temp_session = None
+            self._launch_context(ctx, with_gestures=True)
+            return
 
-        res = dlg.exec()
-        if res == PreTestDialog.Accepted and dlg.approved:
-            self._pretest_verified_for_next_launch = True
-            self.games_view.update_active_profile(
-                self._active_profile, pretest_passed_for_load=True
-            )
-            if launch_game_id is not None:
-                self._launch_minigame(launch_game_id, with_gestures=True)
-            elif not keep_camera_on_approve:
-                self.vision.enter_standby()
-                self.overlay.force_close()
-            return True
+        if launch_game_id is not None:
+            self._navigate("games", keep_camera_active=True)
+            self._launch_minigame(launch_game_id, with_gestures=True)
+            return
 
-        if not dlg.keep_camera_alive and self.stack.currentIndex() != self._page_indices["calibrate"]:
+        self._navigate(return_page, keep_camera_active=keep_cam)
+        if not keep_cam:
             self.vision.enter_standby()
             self.overlay.force_close()
-        return False
+
+    def _on_pretest_cancelled(self) -> None:
+        keep_alive = self.pretest_view.keep_camera_alive
+        return_page = self._pretest_return_page
+        self._current_pretest_ctx = None
+        self._pretest_launch_game_id = None
+        self._pretest_keep_camera_on_approve = False
+        if self.stack.currentIndex() == self._page_indices["pretest"]:
+            self._navigate(return_page, keep_camera_active=keep_alive)
+        if not keep_alive and self.stack.currentIndex() != self._page_indices["calibrate"]:
+            self.vision.enter_standby()
+            self.overlay.force_close()
+
+    def _on_pretest_no_gestures(self) -> None:
+        ctx = self._current_pretest_ctx
+        launch_game_id = self._pretest_launch_game_id
+        return_page = self._pretest_return_page
+        self._current_pretest_ctx = None
+        self._pretest_launch_game_id = None
+        self._pretest_keep_camera_on_approve = False
+        self.set_no_gestures_mode(True)
+        if ctx is not None:
+            target_page = "retroarch" if ctx.console_id in CONSOLE_EMULATOR_SPECS else "games"
+            self._navigate(target_page, keep_camera_active=False)
+            self._launch_context(ctx, with_gestures=False)
+        elif launch_game_id is not None:
+            self._navigate("games", keep_camera_active=False)
+            self._launch_minigame(launch_game_id, with_gestures=False)
+        else:
+            self._navigate(return_page, keep_camera_active=False)
+
+    def _on_pretest_recal_single(self, btn: str) -> None:
+        prof = self._pretest_profile or self._active_profile
+        path = self._pretest_profile_path if self._pretest_profile is not None else self._active_profile_path
+        if prof is not None:
+            self._on_recalibrate_single_button(prof, path, btn, save_as_new_version=False)
+
+    def _on_pretest_recal_new_version(self, btn: str) -> None:
+        prof = self._pretest_profile or self._active_profile
+        path = self._pretest_profile_path if self._pretest_profile is not None else self._active_profile_path
+        self._pending_new_version_ctx = self._current_pretest_ctx
+        self._current_pretest_ctx = None
+        if prof is not None:
+            self._on_recalibrate_single_button(
+                prof,
+                path,
+                btn,
+                save_as_new_version=True,
+                new_version_name=self._pretest_suggested_version,
+            )
+
+    def _on_pretest_recal_full(self) -> None:
+        prof = self._pretest_profile or self._active_profile
+        path = self._pretest_profile_path if self._pretest_profile is not None else self._active_profile_path
+        if prof is not None:
+            self._open_full_calibration(
+                preset_name=prof.name,
+                console_id=prof.console,
+                existing_path=path,
+                is_general=prof.is_general,
+            )
+
+    def _on_pretest_choose_other(self) -> None:
+        self._current_pretest_ctx = None
+        self._navigate("configs")
+
+    def _on_pretest_recal_new_profile(self) -> None:
+        prof = self._pretest_profile or self._active_profile
+        cid = prof.console if prof is not None else "prototipo"
+        self._open_full_calibration("", console_id=cid)
 
     def _on_play_game_requested(self, game_id: str) -> None:
         choice = self.games_view.combo_config.currentData()
@@ -2458,6 +2579,7 @@ class MainWindow(QMainWindow):
         if self._active_game_window is not None:
             self._active_game_window.close()
         self.calibration_view.deactivate()
+        self.pretest_view.deactivate()
         self.vision.stop_camera(wait_timeout_s=1.5)
         self.overlay.force_close()
         if self._owns_db_manager:

@@ -1,11 +1,14 @@
-"""Vista Configuraciones fiel a design_reference.html conectada a CalibrationView real.
+"""Vista Configuraciones con tarjetas desplegables (acordeón) conectada a CalibrationView real.
 
 Incluye:
-- Agrupación por consola con selector de configuración activa + insignia azul + `+ Nueva configuración`.
-- Tarjetas redondeadas por configuración (SIN fechas de creación/modificación, R4.16) con:
-  Renombrar (unicidad por consola R4.4/R4.12), Eliminar (advertencia de juegos asociados R4.13),
-  Editar etiqueta (B5.3), Recalibrar completo y botones rápidos de «Recalibrar 1 botón» (R4.22)
-  conectados a `CalibrationView` real (`8 muestras × 2 s`).
+- Contenedor centrado de ancho máximo `1120 px`.
+- Agrupación por consola con selector de configuración activa + `+ Nueva configuración`.
+- Tarjetas desplegables tipo acordeón (SIN fechas de creación/modificación, R4.16):
+  - Estado cerrado: fila limpia (>= 52 px) con icono de despliegue, nombre, insignias
+    `ACTIVA` (verde) o `GENERAL` (azul), conteo de botones calibrados y acciones
+    (`Usar`, `Recalibrar todo`, `Más ▾` con `Etiquetas`, `Renombrar`, `Eliminar`).
+  - Estado abierto: tabla ordenada de 3 columnas (`Botón` → `Etiqueta del gesto` → `[Recalibrar]`)
+    con altura clicable `>= 38 px` y foco accesible.
 """
 
 from __future__ import annotations
@@ -13,17 +16,21 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -42,11 +49,17 @@ from recognition.storage import (
     save_calibration,
     update_button_label_in_file,
 )
-from ui.theme.layout import COLORS, CONSOLE_DISPLAY_TITLES, tag_stylesheet
+from ui.theme.layout import (
+    COLORS,
+    CONSOLE_DISPLAY_TITLES,
+    SVG_ICONS,
+    render_svg_icon,
+    tag_stylesheet,
+)
 
 
 class ProfilesView(QWidget):
-    """Gestión de configuraciones agrupadas por consola con selector activo y recalibrar 1 botón."""
+    """Gestión de configuraciones agrupadas por consola con tarjetas desplegables tipo acordeón."""
 
     activate_profile_requested = Signal(object, object)          # (CalibrationProfile, Path)
     recalibrate_single_requested = Signal(object, object, str)   # (CalibrationProfile, Path, button_name)
@@ -67,6 +80,8 @@ class ProfilesView(QWidget):
         self._active_path: Optional[Path] = None
         self._active_by_console: dict[str, Path] = {}
         self._console_combos: dict[str, QComboBox] = {}
+        self._expanded_keys: set[str] = set()
+        self._user_toggled_keys: set[str] = set()
         self._build_ui()
         self.refresh()
 
@@ -75,6 +90,8 @@ class ProfilesView(QWidget):
         self.calibrations_dir = library.calibrations_dir
         self._active_path = None
         self._active_by_console.clear()
+        self._expanded_keys.clear()
+        self._user_toggled_keys.clear()
         self.refresh()
 
     def set_active_path(self, path: Optional[Path]) -> None:
@@ -98,39 +115,56 @@ class ProfilesView(QWidget):
         root.setContentsMargins(32, 28, 32, 32)
         root.setSpacing(14)
 
-        # Cabecera estilo design_reference.html
+        center_row = QHBoxLayout()
+        center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.addStretch(1)
+
+        container = QWidget(content)
+        self._container = container
+        container.setMaximumWidth(1120)
+        container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        cv = QVBoxLayout(container)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(14)
+
+        # Cabecera
         hdr = QHBoxLayout()
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
-        lbl_h = QLabel("Configuraciones")
+        lbl_h = QLabel("Configuraciones", container)
         lbl_h.setProperty("role", "hero")
         title_col.addWidget(lbl_h)
         lbl_sub = QLabel(
-            "Gestos guardados por consola. Elige la activa y recalibra un botón suelto cuando quieras."
+            "Gestos guardados por consola. Expande una tarjeta para revisar o recalibrar un botón puntual."
         )
         lbl_sub.setProperty("role", "subtitle")
+        lbl_sub.setWordWrap(True)
         title_col.addWidget(lbl_sub)
         hdr.addLayout(title_col, stretch=1)
 
-        self.btn_new_global = QPushButton("+ Nueva configuración")
+        self.btn_new_global = QPushButton("+ Nueva configuración", container)
         self.btn_new_global.setProperty("variant", "primary")
         self.btn_new_global.setCursor(Qt.PointingHandCursor)
         self.btn_new_global.clicked.connect(self._on_new_global_clicked)
         hdr.addWidget(self.btn_new_global, alignment=Qt.AlignTop)
-        root.addLayout(hdr)
+        cv.addLayout(hdr)
 
         # Buscador (R4.18)
-        self.search_input = QLineEdit()
+        self.search_input = QLineEdit(container)
         self.search_input.setPlaceholderText("Buscar configuración por nombre o consola…")
-        self.search_input.setMaximumWidth(360)
+        self.search_input.setMaximumWidth(380)
         self.search_input.textChanged.connect(lambda _: self._rebuild_cards())
-        root.addWidget(self.search_input)
+        cv.addWidget(self.search_input)
 
-        self._sections_host = QWidget(content)
+        self._sections_host = QWidget(container)
         self._sections_layout = QVBoxLayout(self._sections_host)
         self._sections_layout.setContentsMargins(0, 4, 0, 0)
-        self._sections_layout.setSpacing(18)
-        root.addWidget(self._sections_host)
+        self._sections_layout.setSpacing(20)
+        cv.addWidget(self._sections_host)
+
+        center_row.addWidget(container, stretch=1000)
+        center_row.addStretch(1)
+        root.addLayout(center_row)
         root.addStretch(1)
 
         scroll.setWidget(content)
@@ -149,6 +183,22 @@ class ProfilesView(QWidget):
             key=lambda e: (e[1].console.lower(), 0 if e[1].is_general else 1, e[1].name.lower())
         )
         self._rebuild_cards()
+
+    @staticmethod
+    def _path_key(fpath: Path) -> str:
+        try:
+            return str(fpath.resolve())
+        except Exception:
+            return str(fpath)
+
+    def _is_entry_active(self, fpath: Path, cid: str) -> bool:
+        pkey = self._path_key(fpath)
+        active_for_con = self._active_by_console.get(cid)
+        if active_for_con is not None and self._path_key(active_for_con) == pkey:
+            return True
+        if self._active_path is not None and self._path_key(self._active_path) == pkey:
+            return True
+        return False
 
     def _on_new_global_clicked(self) -> None:
         labels = [CONSOLE_DISPLAY_TITLES[cid] for cid in ALL_CONSOLE_IDS]
@@ -208,32 +258,25 @@ class ProfilesView(QWidget):
             sv.setContentsMargins(0, 0, 0, 0)
             sv.setSpacing(10)
 
-            lbl_con = QLabel(CONSOLE_DISPLAY_TITLES.get(cid, cid))
+            lbl_con = QLabel(CONSOLE_DISPLAY_TITLES.get(cid, cid), sec)
             lbl_con.setProperty("role", "section")
             sv.addWidget(lbl_con)
 
-            # Selector de configuración activa (.cfgsel)
+            # Selector rápido de configuración activa por consola
             sel_row = QHBoxLayout()
             sel_row.setSpacing(10)
-            lbl_sel = QLabel("Configuración activa")
+            lbl_sel = QLabel("Configuración activa", sec)
             lbl_sel.setProperty("role", "muted")
             sel_row.addWidget(lbl_sel)
 
-            combo = QComboBox()
-            combo.setMinimumWidth(220)
+            combo = QComboBox(sec)
+            combo.setMinimumWidth(230)
             selected_idx = 0
-            active_for_con = self._active_by_console.get(cid)
             active_name = ""
             for idx, (fpath, prof, compat) in enumerate(entries):
                 suffix = " [GENERAL]" if prof.is_general else ""
                 combo.addItem(f"{prof.name}{suffix}", (fpath, prof, compat))
-                if (
-                    active_for_con is not None
-                    and fpath.resolve() == active_for_con.resolve()
-                ) or (
-                    self._active_path is not None
-                    and fpath.resolve() == self._active_path.resolve()
-                ):
+                if self._is_entry_active(fpath, cid):
                     selected_idx = idx
                     active_name = prof.name
             if not active_name and entries:
@@ -245,11 +288,11 @@ class ProfilesView(QWidget):
             self._console_combos[cid] = combo
             sel_row.addWidget(combo)
 
-            badge_active = QLabel(f"●  {active_name}")
-            badge_active.setStyleSheet(tag_stylesheet("ac"))
+            badge_active = QLabel(f"●  {active_name}", sec)
+            badge_active.setStyleSheet(tag_stylesheet("ok"))
             sel_row.addWidget(badge_active)
 
-            btn_new_con = QPushButton("+ Nueva configuración")
+            btn_new_con = QPushButton("+ Nueva configuración", sec)
             btn_new_con.setProperty("variant", "ghost")
             btn_new_con.setCursor(Qt.PointingHandCursor)
             btn_new_con.clicked.connect(
@@ -259,132 +302,261 @@ class ProfilesView(QWidget):
             sel_row.addStretch()
             sv.addLayout(sel_row)
 
-            # Tarjetas por configuración
+            # Tarjetas desplegables (acordeón) por configuración
             for fpath, prof, compat in entries:
-                sv.addWidget(self._build_config_card(fpath, prof, compat))
+                is_active = self._is_entry_active(fpath, cid)
+                sv.addWidget(self._build_config_card(fpath, prof, compat, is_active=is_active))
 
             self._sections_layout.addWidget(sec)
 
     def _build_config_card(
-        self, fpath: Path, prof: CalibrationProfile, compat: bool
+        self,
+        fpath: Path,
+        prof: CalibrationProfile,
+        compat: bool,
+        *,
+        is_active: bool = False,
     ) -> QFrame:
+        pkey = self._path_key(fpath)
+        if pkey not in self._user_toggled_keys:
+            if is_active:
+                self._expanded_keys.add(pkey)
+            else:
+                self._expanded_keys.discard(pkey)
+        is_expanded = pkey in self._expanded_keys
+
         card = QFrame(self._sections_host)
         card.setProperty("panel", True)
+        if is_active:
+            card.setStyleSheet(
+                f"QFrame[panel='true'] {{ background-color: {COLORS['bg_surface']}; "
+                f"border: 1px solid {COLORS['success']}; border-radius: 14px; }}"
+            )
         v = QVBoxLayout(card)
-        v.setContentsMargins(18, 16, 18, 16)
-        v.setSpacing(10)
+        v.setContentsMargins(18, 12, 18, 12)
+        v.setSpacing(0)
 
         try:
             ctrl = get_controller_profile(prof.console)
         except KeyError:
             ctrl = CONTROL_PROTOTIPO
 
-        # Fila superior: Nombre + badges + acciones (Editar etiqueta, Recalibrar completo, Renombrar, Eliminar)
-        top = QHBoxLayout()
-        top.setSpacing(8)
-
-        lbl_name = QLabel(prof.name)
-        lbl_name.setStyleSheet(
-            f"font-size: 15.5px; font-weight: 700; color: {COLORS['text_primary']}; border: none;"
+        total_btns = len(ctrl.buttons)
+        calibrated_count = sum(
+            1
+            for btn in ctrl.buttons
+            if isinstance(prof.buttons.get(btn.name), dict)
+            and prof.buttons[btn.name].get("samples")
         )
-        top.addWidget(lbl_name)
+
+        # Cabecera acordeón (>= 52 px)
+        header_row_w = QWidget(card)
+        header_row_w.setMinimumHeight(54)
+        top = QHBoxLayout(header_row_w)
+        top.setContentsMargins(0, 2, 0, 2)
+        top.setSpacing(10)
+
+        btn_toggle = QPushButton(f"  {prof.name}", header_row_w)
+        btn_toggle.setCursor(Qt.PointingHandCursor)
+        btn_toggle.setMinimumHeight(44)
+        btn_toggle.setIcon(
+            render_svg_icon(
+                SVG_ICONS["chevron_down"] if is_expanded else SVG_ICONS["chevron_right"],
+                COLORS["text_primary"] if is_expanded else COLORS["text_muted"],
+                18,
+            )
+        )
+        btn_toggle.setIconSize(QSize(18, 18))
+        btn_toggle.setStyleSheet(
+            "QPushButton { background-color: transparent; "
+            f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
+            "border-radius: 9px; padding: 6px 10px; font-size: 15.5px; font-weight: 700; "
+            "text-align: left; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        top.addWidget(btn_toggle)
+
+        if is_active:
+            b_act = QLabel("ACTIVA", header_row_w)
+            b_act.setStyleSheet(tag_stylesheet("ok"))
+            top.addWidget(b_act)
 
         if prof.is_general:
-            b_gen = QLabel("GENERAL")
+            b_gen = QLabel("GENERAL", header_row_w)
             b_gen.setStyleSheet(tag_stylesheet("ac"))
             top.addWidget(b_gen)
 
         if not compat:
-            b_inc = QLabel("Requiere recalibrar")
+            b_inc = QLabel("Requiere recalibrar", header_row_w)
             b_inc.setStyleSheet(tag_stylesheet("no"))
             top.addWidget(b_inc)
 
+        b_cnt = QLabel(f"{calibrated_count}/{total_btns} botones", header_row_w)
+        b_cnt.setStyleSheet(tag_stylesheet("mu"))
+        top.addWidget(b_cnt)
+
         assigned = self._library.get_games_for_config(prof.console, prof.name)
         if assigned:
-            b_games = QLabel(f"{len(assigned)} juego{'s' if len(assigned) != 1 else ''}")
+            b_games = QLabel(
+                f"{len(assigned)} juego{'s' if len(assigned) != 1 else ''}",
+                header_row_w,
+            )
             b_games.setStyleSheet(tag_stylesheet("mu"))
             b_games.setToolTip("Juegos asociados:\n• " + "\n• ".join(assigned))
             top.addWidget(b_games)
 
-        top.addStretch()
+        top.addStretch(1)
 
-        btn_lbl = QPushButton("Etiquetas")
-        btn_lbl.setProperty("variant", "ghost")
-        btn_lbl.setCursor(Qt.PointingHandCursor)
-        btn_lbl.clicked.connect(
-            lambda _chk, p=fpath, pr=prof: self._on_edit_label(p, pr)
+        # Acciones principales: Usar / Recalibrar todo / Más ▾
+        btn_use = QPushButton("En uso" if is_active else "Usar", header_row_w)
+        btn_use.setProperty("variant", "ghost" if is_active else "primary")
+        btn_use.setEnabled((not is_active) and compat)
+        btn_use.setCursor(Qt.PointingHandCursor)
+        btn_use.setMinimumHeight(40)
+        btn_use.clicked.connect(
+            lambda _chk, p=fpath, pr=prof, c=prof.console.strip().lower(): self._on_use_clicked(
+                c, p, pr
+            )
         )
-        top.addWidget(btn_lbl)
+        top.addWidget(btn_use)
 
-        btn_full = QPushButton("Recalibrar todo")
+        btn_full = QPushButton("Recalibrar todo", header_row_w)
         btn_full.setProperty("variant", "ghost")
         btn_full.setCursor(Qt.PointingHandCursor)
+        btn_full.setMinimumHeight(40)
         btn_full.clicked.connect(
             lambda _chk, p=fpath, pr=prof: self._on_recal_full(p, pr)
         )
         top.addWidget(btn_full)
 
-        btn_ren = QPushButton("Renombrar")
-        btn_ren.setProperty("variant", "ghost")
-        btn_ren.setCursor(Qt.PointingHandCursor)
-        btn_ren.clicked.connect(
-            lambda _chk, p=fpath, pr=prof: self._on_rename(p, pr)
-        )
-        top.addWidget(btn_ren)
+        btn_more = QPushButton("Más ▾", header_row_w)
+        btn_more.setProperty("variant", "ghost")
+        btn_more.setCursor(Qt.PointingHandCursor)
+        btn_more.setMinimumHeight(40)
+        more_menu = QMenu(btn_more)
+        act_lbl = QAction("Etiquetas", more_menu)
+        act_lbl.triggered.connect(lambda _chk=False, p=fpath, pr=prof: self._on_edit_label(p, pr))
+        more_menu.addAction(act_lbl)
 
-        btn_del = QPushButton("Eliminar")
-        btn_del.setProperty("variant", "danger")
-        btn_del.setCursor(Qt.PointingHandCursor)
-        btn_del.clicked.connect(
-            lambda _chk, p=fpath, pr=prof: self._on_delete(p, pr)
-        )
-        top.addWidget(btn_del)
-        v.addLayout(top)
+        act_ren = QAction("Renombrar", more_menu)
+        act_ren.triggered.connect(lambda _chk=False, p=fpath, pr=prof: self._on_rename(p, pr))
+        more_menu.addAction(act_ren)
 
-        # Resumen compacto de etiquetas por botón (sin fechas R4.16)
-        pairs: list[str] = []
-        for btn in ctrl.buttons:
+        more_menu.addSeparator()
+
+        act_del = QAction("Eliminar", more_menu)
+        act_del.triggered.connect(lambda _chk=False, p=fpath, pr=prof: self._on_delete(p, pr))
+        more_menu.addAction(act_del)
+        btn_more.setMenu(more_menu)
+        top.addWidget(btn_more)
+
+        v.addWidget(header_row_w)
+
+        # Cuerpo desplegable: tabla ordenada de 3 columnas (Botón | Etiqueta del gesto | Recalibrar)
+        body = QWidget(card)
+        bv = QVBoxLayout(body)
+        bv.setContentsMargins(6, 8, 6, 6)
+        bv.setSpacing(8)
+
+        div = QFrame(body)
+        div.setFixedHeight(1)
+        div.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
+        bv.addWidget(div)
+
+        table = QGridLayout()
+        table.setContentsMargins(6, 4, 6, 4)
+        table.setHorizontalSpacing(14)
+        table.setVerticalSpacing(6)
+        table.setColumnStretch(0, 2)
+        table.setColumnStretch(1, 5)
+        table.setColumnStretch(2, 2)
+
+        for col, htxt in enumerate(("BOTÓN", "ETIQUETA DEL GESTO", "ACCIÓN")):
+            hl = QLabel(htxt, body)
+            hl.setStyleSheet(
+                f"color: {COLORS['text_muted']}; font-size: 11px; font-weight: 700; "
+                "letter-spacing: 0.8px; border: none;"
+            )
+            align = Qt.AlignRight if col == 2 else Qt.AlignLeft
+            table.addWidget(hl, 0, col, alignment=align)
+
+        for row_idx, btn in enumerate(ctrl.buttons, start=1):
             entry = prof.buttons.get(btn.name)
-            if isinstance(entry, dict) and entry.get("samples"):
-                lbl = str(entry.get("label", "—")).strip() or "—"
-                pairs.append(f"{btn.name}: {lbl}")
+            has_samples = isinstance(entry, dict) and bool(entry.get("samples"))
+            if has_samples:
+                lbl_text = str(entry.get("label", "—")).strip() or "—"
+                lbl_color = COLORS["text_primary"]
             else:
-                pairs.append(f"{btn.name}: (pendiente)")
-        lbl_map = QLabel(" · ".join(pairs))
-        lbl_map.setWordWrap(True)
-        lbl_map.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12.5px; border: none;")
-        v.addWidget(lbl_map)
+                lbl_text = "(pendiente de calibrar)"
+                lbl_color = COLORS["warning"]
 
-        # Fila rápida: Recalibrar 1 botón (.recal) — 1 botón por cada entrada lógica
-        recal_row = QHBoxLayout()
-        recal_row.setSpacing(7)
-        lbl_r = QLabel("Recalibrar 1 botón")
-        lbl_r.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 600; border: none;")
-        recal_row.addWidget(lbl_r)
+            lbl_btn = QLabel(btn.name, body)
+            lbl_btn.setStyleSheet(
+                f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; border: none;"
+            )
+            table.addWidget(lbl_btn, row_idx, 0, alignment=Qt.AlignVCenter | Qt.AlignLeft)
 
-        for btn in ctrl.buttons:
-            rb = QPushButton(btn.name)
+            lbl_gest = QLabel(lbl_text, body)
+            lbl_gest.setWordWrap(True)
+            lbl_gest.setStyleSheet(
+                f"color: {lbl_color}; font-size: 14px; font-weight: 500; border: none;"
+            )
+            table.addWidget(lbl_gest, row_idx, 1, alignment=Qt.AlignVCenter | Qt.AlignLeft)
+
+            rb = QPushButton("Recalibrar", body)
             rb.setEnabled(compat)
             rb.setCursor(Qt.PointingHandCursor)
+            rb.setMinimumHeight(38)
             rb.setToolTip(f"Recalibrar únicamente «{btn.name}» (8 muestras × 2 s, R4.22)")
             rb.setStyleSheet(
                 f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
-                f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; "
-                "border-radius: 9px; padding: 6px 12px; font-size: 12.5px; font-weight: 600; } "
-                f"QPushButton:hover {{ border-color: {COLORS['accent']}; color: {COLORS['accent']}; }}"
+                f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
+                "border-radius: 9px; padding: 6px 14px; font-size: 13px; font-weight: 600; "
+                "min-height: 38px; } "
+                f"QPushButton:hover {{ border-color: {COLORS['accent']}; color: {COLORS['accent']}; }} "
+                f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
             )
             rb.clicked.connect(
                 lambda _chk, p=fpath, pr=prof, bn=btn.name: self._on_recal_one(p, pr, bn)
             )
-            recal_row.addWidget(rb)
-        recal_row.addStretch()
-        v.addLayout(recal_row)
+            table.addWidget(rb, row_idx, 2, alignment=Qt.AlignVCenter | Qt.AlignRight)
 
+        bv.addLayout(table)
+        body.setVisible(is_expanded)
+        v.addWidget(body)
+
+        def _toggle_card() -> None:
+            now_open = not body.isVisible()
+            body.setVisible(now_open)
+            self._user_toggled_keys.add(pkey)
+            if now_open:
+                self._expanded_keys.add(pkey)
+            else:
+                self._expanded_keys.discard(pkey)
+            btn_toggle.setIcon(
+                render_svg_icon(
+                    SVG_ICONS["chevron_down"] if now_open else SVG_ICONS["chevron_right"],
+                    COLORS["text_primary"] if now_open else COLORS["text_muted"],
+                    18,
+                )
+            )
+
+        btn_toggle.clicked.connect(_toggle_card)
         return card
 
     # ------------------------------------------------------------------
     # Acciones
     # ------------------------------------------------------------------
+
+    def _on_use_clicked(
+        self, console_id: str, fpath: Path, prof: CalibrationProfile
+    ) -> None:
+        self._active_by_console[console_id] = fpath
+        self._active_path = fpath
+        self._expanded_keys.add(self._path_key(fpath))
+        self.activate_profile_requested.emit(prof, fpath)
+        self._rebuild_cards()
 
     def _on_console_active_changed(self, console_id: str, combo: QComboBox, index: int) -> None:
         if index < 0:

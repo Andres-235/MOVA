@@ -1,11 +1,9 @@
-"""Diálogo interactivo de prueba previa obligatoria de 2 intentos (B7, R8.1–R8.10, §22.1).
+"""Vista unificada de Prueba Previa obligatoria de 2 intentos (B7, R8.1–R8.10, §22.1).
 
-Al fallar 2 intentos en un botón, pausa la prueba (sin bloquear al usuario ni obligarlo
-a cambiar de configuración) y muestra la recomendación de recalibrar junto con las 4 opciones:
-1. «Volver a intentar prueba»
-2. «Recalibrar solo este botón (actualizar actual)» (indicando qué juegos la usan)
-3. «Guardar cambio como una nueva versión» (p. ej. `[Nombre] (v2)` solo para el juego actual)
-4. «Recalibrar configuración completa»
+Se integra directamente dentro del `QStackedWidget` de `MainWindow` en un layout de
+3 paneles (ancho máximo 1200 px) con cámara en vivo embebida, evitando abrir una ventana
+modal flotante doble. Mantiene el alias `PreTestDialog = PreTestView` y métodos
+`accept()` / `reject()` / `exec()` para compatibilidad con tests existentes.
 """
 
 from __future__ import annotations
@@ -14,9 +12,9 @@ import time
 from typing import Optional, Sequence
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEventLoop, Qt, QTimer, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -24,6 +22,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -42,12 +41,20 @@ from ui.pretest.controller import (
     PreTestPhase,
     PreTestStatus,
 )
+from ui.theme.layout import COLORS, bgr_frame_to_qpixmap
 from ui.vision_service import VisionService
 
 
-class PreTestDialog(QDialog):
-    """Ejecuta la prueba previa obligatoria mostrando la ventana flotante de cámara (R10.5)."""
+class PreTestView(QWidget):
+    """Prueba previa obligatoria unificada en 3 paneles embebible en `MainWindow`."""
 
+    Accepted = 1
+    Rejected = 0
+
+    approved_finished = Signal()                         # R8.7: prueba aprobada -> iniciar juego
+    cancelled_requested = Signal()                       # R8.5: «← Volver al menú»
+    no_gestures_requested = Signal()                     # R8.8: «Sin gestos»
+    sensitivity_changed = Signal(float)                  # R6.13: ajuste rápido de sensibilidad
     recalibrate_button_chosen = Signal(str)              # Opción 2: actualizar actual (button_name)
     recalibrate_button_new_version_chosen = Signal(str)  # Opción 3: guardar nueva versión (button_name)
     recalibrate_full_profile_requested = Signal()        # Opción 4: recalibrar configuración completa
@@ -56,10 +63,10 @@ class PreTestDialog(QDialog):
 
     def __init__(
         self,
-        profile: CalibrationProfile,
-        vision: VisionService,
-        overlay: FloatingCameraOverlay,
-        counter_store: AttemptCounterStore,
+        profile: Optional[CalibrationProfile] = None,
+        vision: Optional[VisionService] = None,
+        overlay: Optional[FloatingCameraOverlay] = None,
+        counter_store: Optional[AttemptCounterStore] = None,
         config: Optional[PreTestConfig] = None,
         assigned_games: Sequence[str] = (),
         game_title: str = "",
@@ -67,15 +74,13 @@ class PreTestDialog(QDialog):
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
-        self.profile = profile
-        self.vision = vision
-        self.overlay = overlay
-        self.counter_store = counter_store
+        self.profile: Optional[CalibrationProfile] = profile
+        self.vision: Optional[VisionService] = vision
+        self.overlay: Optional[FloatingCameraOverlay] = overlay
+        self.counter_store: Optional[AttemptCounterStore] = counter_store
         self.assigned_games: tuple[str, ...] = tuple(assigned_games)
         self.game_title: str = game_title.strip()
-        self.suggested_version_name: str = (
-            suggested_version_name.strip() or f"{profile.name} (v2)"
-        )
+        self.suggested_version_name: str = suggested_version_name.strip()
 
         self.approved: bool = False
         self.failed_button: Optional[str] = None
@@ -84,8 +89,490 @@ class PreTestDialog(QDialog):
         self._neutral_samples: list[np.ndarray] = []
         self._last_action_state: Optional[ActionState] = None
         self._vision_connected: bool = False
+        self._result_code: int = self.Rejected
+        self._modal_loop: Optional[QEventLoop] = None
+        self.controller: Optional[PreTestController] = None
 
-        # Ordenar botones según la consola del perfil (6 u 8 entradas)
+        self._build_ui()
+        self.setMinimumSize(820, 580)
+
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(50)
+        self._tick_timer.timeout.connect(self._on_tick)
+
+        if profile is not None and vision is not None and counter_store is not None:
+            self.start_session(
+                profile=profile,
+                vision=vision,
+                counter_store=counter_store,
+                config=config,
+                assigned_games=assigned_games,
+                game_title=game_title,
+                suggested_version_name=suggested_version_name,
+                overlay=overlay,
+            )
+
+    # ------------------------------------------------------------------
+    # Construcción de la UI unificada en 3 paneles (max-width: 1200 px)
+    # ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        content = QWidget(scroll)
+        root = QVBoxLayout(content)
+        root.setContentsMargins(28, 22, 28, 24)
+        root.setSpacing(14)
+
+        center_row = QHBoxLayout()
+        center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.addStretch(1)
+
+        container = QWidget(content)
+        self._container = container
+        container.setMaximumWidth(1200)
+        container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        cv = QVBoxLayout(container)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(14)
+
+        # Cabecera limpia
+        hdr = QHBoxLayout()
+        hdr.setSpacing(12)
+        hdr_txt = QVBoxLayout()
+        hdr_txt.setSpacing(2)
+        self.lbl_header_title = QLabel("Prueba previa obligatoria", container)
+        self.lbl_header_title.setProperty("role", "hero")
+        hdr_txt.addWidget(self.lbl_header_title)
+        self.lbl_header_sub = QLabel(
+            "Comprueba la pose neutral y valida cada botón en máximo 2 intentos antes de jugar (R8.4).",
+            container,
+        )
+        self.lbl_header_sub.setProperty("role", "subtitle")
+        self.lbl_header_sub.setWordWrap(True)
+        hdr_txt.addWidget(self.lbl_header_sub)
+        hdr.addLayout(hdr_txt, stretch=1)
+
+        self.lbl_game_badge = QLabel("", container)
+        self.lbl_game_badge.setStyleSheet(
+            f"background-color: {COLORS['accent_soft']}; color: {COLORS['accent']}; "
+            f"border: 1px solid {COLORS['accent']}; border-radius: 99px; "
+            "padding: 5px 12px; font-size: 12.5px; font-weight: 700;"
+        )
+        self.lbl_game_badge.hide()
+        hdr.addWidget(self.lbl_game_badge, alignment=Qt.AlignTop)
+        cv.addLayout(hdr)
+
+        # Cuerpo principal: 3 paneles limpios
+        panels_row = QHBoxLayout()
+        panels_row.setSpacing(14)
+
+        # ==============================================================
+        # PANEL IZQUIERDO: Cámara en vivo + sensibilidad + botón actual + Sin gestos
+        # ==============================================================
+        left_panel = QFrame(container)
+        left_panel.setProperty("panel", True)
+        lp = QVBoxLayout(left_panel)
+        lp.setContentsMargins(18, 16, 18, 16)
+        lp.setSpacing(12)
+
+        cam_hdr = QHBoxLayout()
+        lbl_cam_title = QLabel("Cámara en vivo", left_panel)
+        lbl_cam_title.setProperty("role", "section")
+        cam_hdr.addWidget(lbl_cam_title)
+        cam_hdr.addStretch()
+        self.lbl_cam_status = QLabel("Conectando...", left_panel)
+        self.lbl_cam_status.setProperty("role", "muted")
+        cam_hdr.addWidget(self.lbl_cam_status)
+        lp.addLayout(cam_hdr)
+
+        self.lbl_camera_preview = QLabel("Iniciando vista previa de cámara...", left_panel)
+        self.lbl_camera_preview.setAlignment(Qt.AlignCenter)
+        self.lbl_camera_preview.setWordWrap(True)
+        self.lbl_camera_preview.setMinimumSize(300, 225)
+        self.lbl_camera_preview.setStyleSheet(
+            f"background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 10px; "
+            f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 600; padding: 12px;"
+        )
+        lp.addWidget(self.lbl_camera_preview, stretch=1)
+
+        # Indicador del botón actual (§22.1, R8.3)
+        self.top_left_indicator = QFrame(left_panel)
+        self.top_left_indicator.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 2px solid {COLORS['accent']}; border-radius: 12px; }}"
+        )
+        tl_v = QVBoxLayout(self.top_left_indicator)
+        tl_v.setContentsMargins(12, 10, 12, 10)
+        tl_v.setSpacing(2)
+        self.lbl_top_left_button = QLabel("Botón: Pose neutral", self.top_left_indicator)
+        self.lbl_top_left_button.setStyleSheet(
+            f"font-size: 14px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+        )
+        self.lbl_top_left_button.setWordWrap(True)
+        tl_v.addWidget(self.lbl_top_left_button)
+
+        self.lbl_top_left_label = QLabel("Mira al frente en reposo (B7.3)", self.top_left_indicator)
+        self.lbl_top_left_label.setStyleSheet(
+            f"font-size: 13px; color: {COLORS['text_primary']}; font-weight: 600; border: none;"
+        )
+        self.lbl_top_left_label.setWordWrap(True)
+        tl_v.addWidget(self.lbl_top_left_label)
+        lp.addWidget(self.top_left_indicator)
+
+        # Slider de sensibilidad (R6.13)
+        sens_box = QWidget(left_panel)
+        sens_box.setProperty("optionRow", True)
+        sens_box.setMinimumHeight(44)
+        sens_l = QHBoxLayout(sens_box)
+        sens_l.setContentsMargins(0, 4, 0, 4)
+        sens_l.setSpacing(10)
+        lbl_s = QLabel("Sensibilidad", sens_box)
+        lbl_s.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13.5px; font-weight: 600;"
+        )
+        sens_l.addWidget(lbl_s)
+
+        self.slider_sensitivity = QSlider(Qt.Horizontal, sens_box)
+        self.slider_sensitivity.setRange(20, 90)
+        self.slider_sensitivity.setValue(55)
+        self.slider_sensitivity.valueChanged.connect(self._on_sensitivity_slider_changed)
+        sens_l.addWidget(self.slider_sensitivity, stretch=1)
+
+        self.lbl_sensitivity_val = QLabel("55%", sens_box)
+        self.lbl_sensitivity_val.setFixedWidth(40)
+        self.lbl_sensitivity_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.lbl_sensitivity_val.setStyleSheet(
+            f"color: {COLORS['accent']}; font-size: 13.5px; font-weight: 700;"
+        )
+        sens_l.addWidget(self.lbl_sensitivity_val)
+        lp.addWidget(sens_box)
+
+        # Botón Sin gestos (R8.8)
+        self.btn_no_gestures = QPushButton("Sin gestos (jugar con teclado)", left_panel)
+        self.btn_no_gestures.setProperty("variant", "ghost")
+        self.btn_no_gestures.setProperty("actionBtn", True)
+        self.btn_no_gestures.setCursor(Qt.PointingHandCursor)
+        self.btn_no_gestures.clicked.connect(self._on_no_gestures_clicked)
+        lp.addWidget(self.btn_no_gestures)
+
+        panels_row.addWidget(left_panel, stretch=4)
+
+        # ==============================================================
+        # PANEL CENTRAL: Progreso y evaluación
+        # ==============================================================
+        center_panel = QFrame(container)
+        center_panel.setProperty("panel", True)
+        cp = QVBoxLayout(center_panel)
+        cp.setContentsMargins(20, 18, 20, 18)
+        cp.setSpacing(12)
+
+        lbl_eval_title = QLabel("Progreso y evaluación", center_panel)
+        lbl_eval_title.setProperty("role", "section")
+        cp.addWidget(lbl_eval_title)
+
+        self.target_card = QFrame(center_panel)
+        self.target_card.setProperty("card", True)
+        tc_layout = QVBoxLayout(self.target_card)
+        tc_layout.setContentsMargins(20, 18, 20, 18)
+        tc_layout.setSpacing(10)
+
+        self.lbl_step = QLabel("Paso 0/0 — Comprobando pose neutral", self.target_card)
+        self.lbl_step.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-weight: 700; font-size: 13px; border: none;"
+        )
+        tc_layout.addWidget(self.lbl_step)
+
+        self.lbl_target_button = QLabel("Pose neutral", self.target_card)
+        self.lbl_target_button.setStyleSheet(
+            f"font-size: 30px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+        )
+        self.lbl_target_button.setWordWrap(True)
+        tc_layout.addWidget(self.lbl_target_button)
+
+        self.lbl_target_label = QLabel("Mira al frente en reposo...", self.target_card)
+        self.lbl_target_label.setStyleSheet(
+            f"font-size: 16px; color: {COLORS['text_primary']}; font-weight: 600; border: none;"
+        )
+        self.lbl_target_label.setWordWrap(True)
+        tc_layout.addWidget(self.lbl_target_label)
+
+        self.lbl_attempts = QLabel(
+            "Intentos usados: 0/2  |  Activaciones exitosas: 0/0", self.target_card
+        )
+        self.lbl_attempts.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 600; border: none;"
+        )
+        tc_layout.addWidget(self.lbl_attempts)
+
+        self.progress_time = QProgressBar(self.target_card)
+        self.progress_time.setRange(0, 100)
+        self.progress_time.setValue(100)
+        self.progress_time.setMinimumHeight(20)
+        self.progress_time.setFormat("Tiempo del intento")
+        tc_layout.addWidget(self.progress_time)
+
+        cp.addWidget(self.target_card)
+
+        self.lbl_status = QLabel("", center_panel)
+        self.lbl_status.setWordWrap(True)
+        self.lbl_status.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13.5px;")
+        cp.addWidget(self.lbl_status)
+
+        cp.addStretch(1)
+
+        # Controles inferiores del panel central
+        eval_footer = QVBoxLayout()
+        eval_footer.setSpacing(8)
+        self.btn_skip_attempt = QPushButton("Registrar intento fallido", center_panel)
+        self.btn_skip_attempt.setProperty("variant", "ghost")
+        self.btn_skip_attempt.setCursor(Qt.PointingHandCursor)
+        self.btn_skip_attempt.setToolTip("Cuenta un intento fallido en este botón.")
+        self.btn_skip_attempt.clicked.connect(self._on_manual_fail_attempt)
+        eval_footer.addWidget(self.btn_skip_attempt)
+
+        self.btn_cancel = QPushButton("← Volver al menú", center_panel)
+        self.btn_cancel.setProperty("variant", "ghost")
+        self.btn_cancel.setProperty("actionBtn", True)
+        self.btn_cancel.setCursor(Qt.PointingHandCursor)
+        self.btn_cancel.clicked.connect(self.reject)
+        eval_footer.addWidget(self.btn_cancel)
+        cp.addLayout(eval_footer)
+
+        panels_row.addWidget(center_panel, stretch=4)
+
+        # ==============================================================
+        # PANEL DERECHO: Guía del gesto (preparado para avatar Fase 4) / Recuperación
+        # ==============================================================
+        right_panel = QFrame(container)
+        right_panel.setProperty("panel", True)
+        rp = QVBoxLayout(right_panel)
+        rp.setContentsMargins(18, 16, 18, 16)
+        rp.setSpacing(12)
+
+        self.lbl_right_title = QLabel("Guía del gesto", right_panel)
+        self.lbl_right_title.setProperty("role", "section")
+        rp.addWidget(self.lbl_right_title)
+
+        # Tarjeta de guía normal (con contenedor reservado para el avatar en Fase 4)
+        self.guide_card = QFrame(right_panel)
+        self.guide_card.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        gc_l = QVBoxLayout(self.guide_card)
+        gc_l.setContentsMargins(16, 16, 16, 16)
+        gc_l.setSpacing(10)
+
+        self.avatar_slot = QFrame(self.guide_card)
+        self.avatar_slot.setMinimumHeight(170)
+        self.avatar_slot.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_root']}; "
+            f"border: 1px dashed {COLORS['border_strong']}; border-radius: 10px; }}"
+        )
+        av_l = QVBoxLayout(self.avatar_slot)
+        av_l.setContentsMargins(14, 14, 14, 14)
+        av_l.setAlignment(Qt.AlignCenter)
+        self.lbl_guide_cue = QLabel("Pose neutral", self.avatar_slot)
+        self.lbl_guide_cue.setAlignment(Qt.AlignCenter)
+        self.lbl_guide_cue.setStyleSheet(
+            f"color: {COLORS['accent']}; font-size: 17px; font-weight: 800; border: none;"
+        )
+        av_l.addWidget(self.lbl_guide_cue)
+        self.lbl_guide_subcue = QLabel("Mira al frente en reposo", self.avatar_slot)
+        self.lbl_guide_subcue.setAlignment(Qt.AlignCenter)
+        self.lbl_guide_subcue.setWordWrap(True)
+        self.lbl_guide_subcue.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13px; border: none;"
+        )
+        av_l.addWidget(self.lbl_guide_subcue)
+        gc_l.addWidget(self.avatar_slot)
+
+        self.lbl_guide_instruction = QLabel(
+            "Mantén una postura cómoda mirando hacia la cámara. Una vez verificada la pose neutral, "
+            "te pediremos realizar cada gesto guardado uno por uno.",
+            self.guide_card,
+        )
+        self.lbl_guide_instruction.setWordWrap(True)
+        self.lbl_guide_instruction.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13.5px; border: none;"
+        )
+        gc_l.addWidget(self.lbl_guide_instruction)
+        rp.addWidget(self.guide_card)
+
+        # Panel de recuperación para Pose Neutral Incompatible (R8.2 / R6.9)
+        self.neutral_recovery_panel = QFrame(right_panel)
+        self.neutral_recovery_panel.setStyleSheet(
+            f"QFrame {{ background-color: #241B0C; border: 1.5px solid {COLORS['warning']}; border-radius: 12px; }}"
+        )
+        nr_l = QVBoxLayout(self.neutral_recovery_panel)
+        nr_l.setContentsMargins(14, 14, 14, 14)
+        nr_l.setSpacing(10)
+
+        lbl_nr_title = QLabel("Referencia neutral incompatible", self.neutral_recovery_panel)
+        lbl_nr_title.setStyleSheet(
+            f"color: {COLORS['warning']}; font-size: 14px; font-weight: 700; border: none;"
+        )
+        nr_l.addWidget(lbl_nr_title)
+
+        lbl_nr_desc = QLabel(
+            "Tu postura o encuadre difiere de la referencia guardada. No se modificó ningún dato (R6.9).",
+            self.neutral_recovery_panel,
+        )
+        lbl_nr_desc.setWordWrap(True)
+        lbl_nr_desc.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13px; border: none;"
+        )
+        nr_l.addWidget(lbl_nr_desc)
+
+        self.btn_recal_new = QPushButton("Calibrar nueva configuración", self.neutral_recovery_panel)
+        self.btn_recal_new.setProperty("variant", "primary")
+        self.btn_recal_new.setProperty("actionBtn", True)
+        self.btn_recal_new.setCursor(Qt.PointingHandCursor)
+        self.btn_recal_new.clicked.connect(self._on_recalibrate_new)
+        nr_l.addWidget(self.btn_recal_new)
+
+        self.btn_other_cfg = QPushButton("Elegir otra configuración", self.neutral_recovery_panel)
+        self.btn_other_cfg.setProperty("variant", "ghost")
+        self.btn_other_cfg.setProperty("actionBtn", True)
+        self.btn_other_cfg.setCursor(Qt.PointingHandCursor)
+        self.btn_other_cfg.clicked.connect(self._on_choose_other)
+        nr_l.addWidget(self.btn_other_cfg)
+        self.neutral_recovery_panel.hide()
+        rp.addWidget(self.neutral_recovery_panel)
+
+        # Panel de 4 opciones tras fallar 2 intentos (R8.5 / R8.10) dentro de scroll seguro
+        self.right_scroll = QScrollArea(right_panel)
+        self.right_scroll.setWidgetResizable(True)
+        self.right_scroll.setFrameShape(QFrame.NoFrame)
+
+        self.failure_options_panel = QFrame(self.right_scroll)
+        self.failure_options_panel.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1.5px solid {COLORS['warning']}; border-radius: 12px; }}"
+        )
+        fp_v = QVBoxLayout(self.failure_options_panel)
+        fp_v.setContentsMargins(14, 14, 14, 14)
+        fp_v.setSpacing(10)
+
+        self.lbl_failure_recommendation = QLabel("", self.failure_options_panel)
+        self.lbl_failure_recommendation.setWordWrap(True)
+        self.lbl_failure_recommendation.setStyleSheet(
+            f"color: {COLORS['warning']}; font-size: 13.5px; font-weight: 700; border: none;"
+        )
+        fp_v.addWidget(self.lbl_failure_recommendation)
+
+        self.lbl_failure_affected_games = QLabel("", self.failure_options_panel)
+        self.lbl_failure_affected_games.setWordWrap(True)
+        self.lbl_failure_affected_games.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 12.5px; border: none;"
+        )
+        fp_v.addWidget(self.lbl_failure_affected_games)
+
+        # Opción 1
+        self.btn_retry_test = QPushButton("1. Volver a intentar prueba", self.failure_options_panel)
+        self.btn_retry_test.setProperty("variant", "success")
+        self.btn_retry_test.setProperty("actionBtn", True)
+        self.btn_retry_test.setMinimumHeight(44)
+        self.btn_retry_test.setCursor(Qt.PointingHandCursor)
+        self.btn_retry_test.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_retry_test.clicked.connect(self._on_retry_test)
+        fp_v.addWidget(self.btn_retry_test)
+
+        # Opción 2
+        self.btn_recal_single = QPushButton(
+            "2. Recalibrar solo este botón (actualizar actual)", self.failure_options_panel
+        )
+        self.btn_recal_single.setProperty("variant", "primary")
+        self.btn_recal_single.setProperty("actionBtn", True)
+        self.btn_recal_single.setMinimumHeight(44)
+        self.btn_recal_single.setCursor(Qt.PointingHandCursor)
+        self.btn_recal_single.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_recal_single.clicked.connect(self._on_recalibrate_single)
+        fp_v.addWidget(self.btn_recal_single)
+
+        # Opción 3
+        self.btn_recal_new_version = QPushButton(
+            "3. Guardar cambio como una nueva versión", self.failure_options_panel
+        )
+        self.btn_recal_new_version.setProperty("actionBtn", True)
+        self.btn_recal_new_version.setMinimumHeight(44)
+        self.btn_recal_new_version.setCursor(Qt.PointingHandCursor)
+        self.btn_recal_new_version.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_recal_new_version.clicked.connect(self._on_recalibrate_new_version)
+        fp_v.addWidget(self.btn_recal_new_version)
+
+        # Opción 4
+        self.btn_recal_full = QPushButton(
+            "4. Recalibrar configuración completa", self.failure_options_panel
+        )
+        self.btn_recal_full.setProperty("variant", "warning")
+        self.btn_recal_full.setProperty("actionBtn", True)
+        self.btn_recal_full.setMinimumHeight(44)
+        self.btn_recal_full.setCursor(Qt.PointingHandCursor)
+        self.btn_recal_full.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_recal_full.clicked.connect(self._on_recalibrate_full)
+        fp_v.addWidget(self.btn_recal_full)
+        fp_v.addStretch()
+
+        self.right_scroll.setWidget(self.failure_options_panel)
+        self.failure_options_panel.hide()
+        self.right_scroll.hide()
+        rp.addWidget(self.right_scroll, stretch=1)
+        rp.addStretch(0)
+
+        panels_row.addWidget(right_panel, stretch=4)
+        cv.addLayout(panels_row, stretch=1)
+
+        center_row.addWidget(container, stretch=1000)
+        center_row.addStretch(1)
+        root.addLayout(center_row, stretch=1)
+
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+
+    # ------------------------------------------------------------------
+    # Ciclo de sesión embebida + compatibilidad QDialog (`exec`/`accept`/`reject`)
+    # ------------------------------------------------------------------
+
+    def start_session(
+        self,
+        profile: CalibrationProfile,
+        vision: VisionService,
+        counter_store: AttemptCounterStore,
+        *,
+        config: Optional[PreTestConfig] = None,
+        assigned_games: Sequence[str] = (),
+        game_title: str = "",
+        suggested_version_name: str = "",
+        overlay: Optional[FloatingCameraOverlay] = None,
+    ) -> None:
+        """Inicia una nueva sesión de prueba previa embebida con cámara integrada."""
+        self._disconnect_vision()
+
+        self.profile = profile
+        self.vision = vision
+        self.counter_store = counter_store
+        if overlay is not None:
+            self.overlay = overlay
+        self.assigned_games = tuple(assigned_games)
+        self.game_title = game_title.strip()
+        self.suggested_version_name = (
+            suggested_version_name.strip() or f"{profile.name} (v2)"
+        )
+
+        self.approved = False
+        self.failed_button = None
+        self.selected_failure_action = None
+        self._keep_camera_alive = False
+        self._neutral_samples = []
+        self._last_action_state = None
+        self._result_code = self.Rejected
+
         try:
             ctrl_profile = get_controller_profile(profile.console)
         except KeyError:
@@ -109,210 +596,22 @@ class PreTestDialog(QDialog):
         )
 
         self.setWindowTitle(f"MOVA — Prueba previa obligatoria ({profile.name})")
-        self.setModal(True)
-        self.setMinimumSize(820, 580)
+        self.lbl_header_title.setText(f"Prueba previa — {profile.name}")
+        if self.game_title:
+            self.lbl_game_badge.setText(f"Siguiente juego: {self.game_title}")
+            self.lbl_game_badge.show()
+        else:
+            self.lbl_game_badge.hide()
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 18)
-        root.setSpacing(12)
-
-        # Indicador superior izquierdo del botón evaluado y su etiqueta (§22.1, R8.3)
-        top_row = QHBoxLayout()
-        top_row.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-
-        self.top_left_indicator = QFrame(self)
-        self.top_left_indicator.setStyleSheet(
-            "QFrame { background-color: #161a22; border: 2px solid #0a84ff; border-radius: 12px; }"
-        )
-        tl_v = QVBoxLayout(self.top_left_indicator)
-        tl_v.setContentsMargins(12, 8, 14, 8)
-        tl_v.setSpacing(2)
-        self.lbl_top_left_button = QLabel("Botón evaluado: Pose neutral")
-        self.lbl_top_left_button.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.lbl_top_left_button.setStyleSheet(
-            "font-size: 14px; font-weight: 800; color: #0a84ff; border: none;"
-        )
-        tl_v.addWidget(self.lbl_top_left_button)
-        self.lbl_top_left_label = QLabel("Mira al frente en reposo (B7.3)")
-        self.lbl_top_left_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.lbl_top_left_label.setStyleSheet("font-size: 12px; color: #eef0f5; font-weight: 600; border: none;")
-        tl_v.addWidget(self.lbl_top_left_label)
-        top_row.addWidget(self.top_left_indicator, stretch=0, alignment=Qt.AlignLeft | Qt.AlignTop)
-
-        top_row.addStretch()
-
-        title_box = QVBoxLayout()
-        title_box.setAlignment(Qt.AlignRight | Qt.AlignTop)
-        title = QLabel(f"Prueba previa — {profile.name}")
-        title.setStyleSheet("font-size: 15px; font-weight: 700; color: #eef0f5;")
-        title.setAlignment(Qt.AlignRight)
-        title_box.addWidget(title)
-        sub = QLabel("Pose neutral + 2 intentos máx. por botón (R8.4)")
-        sub.setProperty("role", "muted")
-        sub.setAlignment(Qt.AlignRight)
-        title_box.addWidget(sub)
-        top_row.addLayout(title_box)
-        root.addLayout(top_row)
-
-        # Cuerpo principal en dos columnas: izquierda (estado/objetivo), derecha (panel scrollable de recuperación)
-        body = QHBoxLayout()
-        body.setSpacing(14)
-
-        left_col = QVBoxLayout()
-        left_col.setSpacing(10)
-
-        # Tarjeta destacada del botón evaluado
-        self.target_card = QFrame(self)
-        self.target_card.setProperty("card", True)
-        tc_layout = QVBoxLayout(self.target_card)
-        tc_layout.setContentsMargins(20, 16, 20, 16)
-        tc_layout.setSpacing(8)
-
-        self.lbl_step = QLabel("Paso 0/0 — Comprobando pose neutral")
-        self.lbl_step.setStyleSheet("color: #8b93a4; font-weight: 700; font-size: 12px;")
-        tc_layout.addWidget(self.lbl_step)
-
-        self.lbl_target_button = QLabel("Pose neutral")
-        self.lbl_target_button.setStyleSheet(
-            "font-size: 26px; font-weight: 800; color: #0a84ff;"
-        )
-        tc_layout.addWidget(self.lbl_target_button)
-
-        self.lbl_target_label = QLabel("Mira al frente en reposo...")
-        self.lbl_target_label.setStyleSheet("font-size: 15px; color: #eef0f5; font-weight: 600;")
-        self.lbl_target_label.setWordWrap(True)
-        tc_layout.addWidget(self.lbl_target_label)
-
-        self.lbl_attempts = QLabel("Intentos: 1/2  |  Activaciones exitosas: 0")
-        self.lbl_attempts.setStyleSheet("color: #8b93a4; font-size: 12px;")
-        tc_layout.addWidget(self.lbl_attempts)
-
-        self.progress_time = QProgressBar()
-        self.progress_time.setRange(0, 100)
-        self.progress_time.setValue(100)
-        self.progress_time.setFormat("Tiempo del intento")
-        tc_layout.addWidget(self.progress_time)
-
-        left_col.addWidget(self.target_card)
-
-        self.lbl_status = QLabel("")
-        self.lbl_status.setWordWrap(True)
-        self.lbl_status.setStyleSheet("color: #8b93a4; font-size: 13px;")
-        left_col.addWidget(self.lbl_status)
-
-        # Panel de recuperación para Pose Neutral Incompatible (R6.9)
-        self.neutral_recovery_panel = QFrame(self)
-        self.neutral_recovery_panel.setProperty("panel", True)
-        nr_l = QHBoxLayout(self.neutral_recovery_panel)
-        nr_l.setContentsMargins(12, 10, 12, 10)
-        self.btn_recal_new = QPushButton("Calibrar nueva configuración")
-        self.btn_recal_new.setProperty("variant", "primary")
-        self.btn_recal_new.setMinimumHeight(40)
-        self.btn_recal_new.clicked.connect(self._on_recalibrate_new)
-        nr_l.addWidget(self.btn_recal_new)
-
-        self.btn_other_cfg = QPushButton("Elegir otra configuración")
-        self.btn_other_cfg.setProperty("variant", "ghost")
-        self.btn_other_cfg.setMinimumHeight(40)
-        self.btn_other_cfg.clicked.connect(self._on_choose_other)
-        nr_l.addWidget(self.btn_other_cfg)
-        self.neutral_recovery_panel.hide()
-        left_col.addWidget(self.neutral_recovery_panel)
-        left_col.addStretch()
-
-        body.addLayout(left_col, stretch=1)
-
-        # Panel derecho envuelto en QScrollArea con las EXACTAS 4 opciones al fallar 2 intentos
-        self.right_scroll = QScrollArea(self)
-        self.right_scroll.setWidgetResizable(True)
-        self.right_scroll.setFrameShape(QFrame.NoFrame)
-        self.right_scroll.setMinimumWidth(390)
-
-        self.failure_options_panel = QFrame(self.right_scroll)
-        self.failure_options_panel.setStyleSheet(
-            "QFrame { background-color: #161a22; border: 1.5px solid #ff9f0a; border-radius: 14px; }"
-        )
-        fp_v = QVBoxLayout(self.failure_options_panel)
-        fp_v.setContentsMargins(16, 14, 16, 14)
-        fp_v.setSpacing(10)
-
-        self.lbl_failure_recommendation = QLabel("")
-        self.lbl_failure_recommendation.setWordWrap(True)
-        self.lbl_failure_recommendation.setStyleSheet(
-            "color: #ff9f0a; font-size: 13px; font-weight: 700; border: none;"
-        )
-        fp_v.addWidget(self.lbl_failure_recommendation)
-
-        self.lbl_failure_affected_games = QLabel("")
-        self.lbl_failure_affected_games.setWordWrap(True)
-        self.lbl_failure_affected_games.setStyleSheet(
-            "color: #8b93a4; font-size: 12px; border: none;"
-        )
-        fp_v.addWidget(self.lbl_failure_affected_games)
-
-        # Opción 1: Volver a intentar prueba (reinicia intentos con la configuración actual)
-        self.btn_retry_test = QPushButton("1. Volver a intentar prueba")
-        self.btn_retry_test.setProperty("variant", "success")
-        self.btn_retry_test.setCursor(Qt.PointingHandCursor)
-        self.btn_retry_test.setMinimumHeight(40)
-        self.btn_retry_test.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.btn_retry_test.clicked.connect(self._on_retry_test)
-        fp_v.addWidget(self.btn_retry_test)
-
-        # Opción 2: Recalibrar solo este botón (actualizar actual)
-        self.btn_recal_single = QPushButton("2. Recalibrar solo este botón (actualizar actual)")
-        self.btn_recal_single.setProperty("variant", "primary")
-        self.btn_recal_single.setCursor(Qt.PointingHandCursor)
-        self.btn_recal_single.setMinimumHeight(40)
-        self.btn_recal_single.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.btn_recal_single.clicked.connect(self._on_recalibrate_single)
-        fp_v.addWidget(self.btn_recal_single)
-
-        # Opción 3: Guardar cambio como una nueva versión
-        self.btn_recal_new_version = QPushButton(
-            f"3. Guardar cambio como una nueva versión ({self.suggested_version_name})"
-        )
-        self.btn_recal_new_version.setCursor(Qt.PointingHandCursor)
-        self.btn_recal_new_version.setMinimumHeight(40)
-        self.btn_recal_new_version.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.btn_recal_new_version.clicked.connect(self._on_recalibrate_new_version)
-        fp_v.addWidget(self.btn_recal_new_version)
-
-        # Opción 4: Recalibrar configuración completa
-        self.btn_recal_full = QPushButton("4. Recalibrar configuración completa")
-        self.btn_recal_full.setProperty("variant", "warning")
-        self.btn_recal_full.setCursor(Qt.PointingHandCursor)
-        self.btn_recal_full.setMinimumHeight(40)
-        self.btn_recal_full.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.btn_recal_full.clicked.connect(self._on_recalibrate_full)
-        fp_v.addWidget(self.btn_recal_full)
-        fp_v.addStretch()
-
-        self.right_scroll.setWidget(self.failure_options_panel)
-        self.failure_options_panel.hide()
-        self.right_scroll.hide()
-        body.addWidget(self.right_scroll, stretch=1)
-
-        root.addLayout(body, stretch=1)
-
-        # Pie de control
-        footer = QHBoxLayout()
-        self.btn_skip_attempt = QPushButton("Registrar intento fallido")
-        self.btn_skip_attempt.setToolTip("Cuenta un intento fallido en este botón.")
-        self.btn_skip_attempt.clicked.connect(self._on_manual_fail_attempt)
-        footer.addWidget(self.btn_skip_attempt)
-        footer.addStretch()
-
-        self.btn_cancel = QPushButton("Volver al menú")
-        self.btn_cancel.clicked.connect(self.reject)
-        footer.addWidget(self.btn_cancel)
-        root.addLayout(footer)
-
-        self._tick_timer = QTimer(self)
-        self._tick_timer.setInterval(50)
-        self._tick_timer.timeout.connect(self._on_tick)
-
+        self.set_sensitivity_value(profile.sensitivity)
+        self.lbl_camera_preview.setPixmap(QPixmap())
+        self.lbl_camera_preview.setText("Iniciando cámara en vivo...")
+        self.lbl_cam_status.setText("Conectando...")
         self._connect_vision()
+
+    def deactivate(self) -> None:
+        """Detiene temporizadores y desconecta señales de visión al abandonar la vista."""
+        self._disconnect_vision()
 
     def failure_option_buttons(self) -> tuple[QPushButton, QPushButton, QPushButton, QPushButton]:
         """Devuelve la tupla exacta de los 4 botones ofrecidos al fallar 2 intentos."""
@@ -323,7 +622,28 @@ class PreTestDialog(QDialog):
             self.btn_recal_full,
         )
 
+    def set_sensitivity_value(self, threshold: float) -> None:
+        val = max(20, min(90, int(round(float(threshold) * 100))))
+        self.slider_sensitivity.blockSignals(True)
+        self.slider_sensitivity.setValue(val)
+        self.lbl_sensitivity_val.setText(f"{val}%")
+        self.slider_sensitivity.blockSignals(False)
+
+    def _on_sensitivity_slider_changed(self, value: int) -> None:
+        thr = round(value / 100.0, 2)
+        self.lbl_sensitivity_val.setText(f"{value}%")
+        if self.vision is not None:
+            self.vision.set_sensitivity(thr)
+        self.sensitivity_changed.emit(thr)
+
+    def _on_no_gestures_clicked(self) -> None:
+        self._disconnect_vision()
+        self._finish_modal(self.Rejected)
+        self.no_gestures_requested.emit()
+
     def _connect_vision(self) -> None:
+        if self.vision is None or self.profile is None or self.controller is None:
+            return
         self.vision.load_profile(self.profile, self.vision.active_profile_path)
         if not self._vision_connected:
             self.vision.raw_features_ready.connect(self._on_raw_features)
@@ -331,44 +651,63 @@ class PreTestDialog(QDialog):
             self.vision.observation_ready.connect(self._on_observation)
             self._vision_connected = True
 
-        self.overlay.reset_position()
-        self.overlay.set_sensitivity_value(self.profile.sensitivity)
-        self.overlay.set_pretest_badge("Prueba previa: Pose neutral", recognized=False)
-        self.overlay.show()
-        # Nunca inyectar teclas al SO durante prueba previa; reutiliza la cámara si ya está activa
+        # Durante Prueba Previa la cámara vive embebida en esta vista; mantener el overlay cerrado
+        if self.overlay is not None:
+            self.overlay.set_pretest_badge("", recognized=False)
+            self.overlay.force_close()
+
         self.vision.start(sendinput_enabled=False, recognition_enabled=True)
         self._tick_timer.start()
         self._render_status(self.controller.status(time.perf_counter()))
-        # Garantizar entrega inmediata del primer frame activo al abrir tras calibración
         QTimer.singleShot(0, self.vision._poll_once)
 
     def _disconnect_vision(self) -> None:
-        self._tick_timer.stop()
-        if self._vision_connected:
+        if hasattr(self, "_tick_timer"):
+            self._tick_timer.stop()
+        if self._vision_connected and self.vision is not None:
             self._vision_connected = False
-            try:
-                self.vision.raw_features_ready.disconnect(self._on_raw_features)
-            except Exception:
-                pass
-            try:
-                self.vision.action_state_updated.disconnect(self._on_action_state)
-            except Exception:
-                pass
-            try:
-                self.vision.observation_ready.disconnect(self._on_observation)
-            except Exception:
-                pass
-        self.overlay.set_pretest_badge("", recognized=False)
+            for sig, slot in (
+                (self.vision.raw_features_ready, self._on_raw_features),
+                (self.vision.action_state_updated, self._on_action_state),
+                (self.vision.observation_ready, self._on_observation),
+            ):
+                try:
+                    sig.disconnect(slot)
+                except Exception:
+                    pass
+        if self.overlay is not None:
+            self.overlay.set_pretest_badge("", recognized=False)
 
     def _on_observation(self, obs: FaceObservation) -> None:
-        self.overlay.update_view(
-            obs.frame_bgr,
-            obs.landmarks,
-            self._last_action_state,
-            hold_target_ms=self.vision.manager.config.hold_confirm_ms,
+        if obs.frame_bgr is None or getattr(obs.frame_bgr, "size", 0) == 0:
+            self.lbl_cam_status.setText("Sin señal de cámara")
+            return
+        sz = self.lbl_camera_preview.size()
+        target = (
+            (max(160, sz.width() - 8), max(120, sz.height() - 8))
+            if sz.width() > 24 and sz.height() > 24
+            else (320, 240)
         )
+        pix = bgr_frame_to_qpixmap(
+            obs.frame_bgr, landmarks=obs.landmarks, target_size=target
+        )
+        if not pix.isNull():
+            self.lbl_camera_preview.setText("")
+            self.lbl_camera_preview.setPixmap(pix)
+        if obs.face_detected:
+            self.lbl_cam_status.setText("Rostro detectado")
+            self.lbl_cam_status.setStyleSheet(
+                f"color: {COLORS['success']}; font-size: 12.5px; font-weight: 700;"
+            )
+        else:
+            self.lbl_cam_status.setText("Buscando rostro...")
+            self.lbl_cam_status.setStyleSheet(
+                f"color: {COLORS['warning']}; font-size: 12.5px; font-weight: 600;"
+            )
 
     def _on_raw_features(self, obs: FaceObservation, raw_vec: Optional[np.ndarray]) -> None:
+        if self.controller is None or self.profile is None:
+            return
         if self.controller.phase != PreTestPhase.CHECKING_NEUTRAL:
             return
         if not obs.face_detected or raw_vec is None:
@@ -384,6 +723,8 @@ class PreTestDialog(QDialog):
 
     def _on_action_state(self, state: ActionState) -> None:
         self._last_action_state = state
+        if self.controller is None:
+            return
         if self.controller.phase in (
             PreTestPhase.WAITING_GESTURE,
             PreTestPhase.RECOGNIZED_FLASH,
@@ -392,6 +733,8 @@ class PreTestDialog(QDialog):
             self._render_status(st)
 
     def _on_tick(self) -> None:
+        if self.controller is None:
+            return
         if self.controller.phase in (
             PreTestPhase.WAITING_GESTURE,
             PreTestPhase.RECOGNIZED_FLASH,
@@ -401,6 +744,8 @@ class PreTestDialog(QDialog):
             self._render_status(st)
 
     def _on_manual_fail_attempt(self) -> None:
+        if self.controller is None:
+            return
         st = self.controller.register_failed_attempt(time.perf_counter())
         self._render_status(st)
 
@@ -412,65 +757,90 @@ class PreTestDialog(QDialog):
         )
 
         if st.phase == PreTestPhase.CHECKING_NEUTRAL:
+            self.lbl_right_title.setText("Guía del gesto")
+            self.guide_card.show()
             self.failure_options_panel.hide()
             self.right_scroll.hide()
             self.neutral_recovery_panel.hide()
             self.btn_skip_attempt.show()
+
             self.top_left_indicator.setStyleSheet(
-                "QFrame { background-color: #161a22; border: 2px solid #0a84ff; border-radius: 12px; }"
+                f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+                f"border: 2px solid {COLORS['accent']}; border-radius: 12px; }}"
             )
-            self.lbl_top_left_button.setText("Botón evaluado: Pose neutral")
+            self.lbl_top_left_button.setText("Botón: Pose neutral")
             self.lbl_top_left_button.setStyleSheet(
-                "font-size: 14px; font-weight: 800; color: #0a84ff; border: none;"
+                f"font-size: 14px; font-weight: 800; color: {COLORS['accent']}; border: none;"
             )
             self.lbl_top_left_label.setText(
                 f"Mira al frente en reposo ({len(self._neutral_samples)}/8)"
             )
+            self.target_card.setStyleSheet("")
             self.lbl_step.setText("Paso previo — Compatibilidad neutral (R6.7)")
             self.lbl_target_button.setText("Mira al frente en reposo")
+            self.lbl_target_button.setStyleSheet(
+                f"font-size: 28px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+            )
             self.lbl_target_label.setText(
                 f"Verificando referencia neutral ({len(self._neutral_samples)}/8)..."
             )
             self.progress_time.setValue(int(len(self._neutral_samples) * 100 / 8))
-            self.overlay.set_pretest_badge("Pose neutral (verificando...)", recognized=False)
+            self.progress_time.setFormat(f"Neutral: {len(self._neutral_samples)}/8")
+            self.lbl_guide_cue.setText("Pose neutral")
+            self.lbl_guide_subcue.setText("Relaja el rostro y mira hacia la cámara")
+            self.lbl_guide_instruction.setText(
+                "Estamos comprobando que tu encuadre y expresión en reposo coincidan con la configuración guardada."
+            )
             return
 
         if st.phase == PreTestPhase.NEUTRAL_INCOMPATIBLE:
+            self.lbl_right_title.setText("Recuperación")
+            self.guide_card.hide()
             self.failure_options_panel.hide()
             self.right_scroll.hide()
             self.neutral_recovery_panel.show()
             self.btn_skip_attempt.hide()
+
             self.top_left_indicator.setStyleSheet(
-                "QFrame { background-color: #241b0c; border: 2px solid #ff9f0a; border-radius: 12px; }"
+                f"QFrame {{ background-color: #241B0C; border: 2px solid {COLORS['warning']}; border-radius: 12px; }}"
             )
             self.lbl_top_left_button.setText("Pose neutral: Incompatible")
             self.lbl_top_left_button.setStyleSheet(
-                "font-size: 14px; font-weight: 800; color: #ff9f0a; border: none;"
+                f"font-size: 14px; font-weight: 800; color: {COLORS['warning']}; border: none;"
             )
             self.lbl_top_left_label.setText("No se sobrescribió la configuración (R6.9)")
             self.target_card.setStyleSheet(
-                "QFrame[card='true'] { background-color: #241b0c; border: 1.5px solid #ff9f0a; border-radius: 14px; }"
+                f"QFrame[card='true'] {{ background-color: #241B0C; border: 1.5px solid {COLORS['warning']}; border-radius: 14px; }}"
             )
             self.lbl_step.setText("Referencia neutral no compatible (R6.9)")
             self.lbl_target_button.setText("Ajuste requerido")
-            self.lbl_target_button.setStyleSheet("font-size: 22px; font-weight: 800; color: #ff9f0a;")
-            self.lbl_target_label.setText(
-                "Tu postura o encuadre difiere de la referencia guardada. No se sobrescribió nada."
+            self.lbl_target_button.setStyleSheet(
+                f"font-size: 24px; font-weight: 800; color: {COLORS['warning']}; border: none;"
             )
-            self.overlay.set_pretest_badge("Referencia neutral incompatible", recognized=False)
+            self.lbl_target_label.setText(
+                "Tu postura o encuadre difiere de la referencia guardada. Elige una opción en el panel derecho."
+            )
+            self.progress_time.setValue(0)
+            self.progress_time.setFormat("Ajuste requerido")
             return
 
         if st.phase == PreTestPhase.WAITING_GESTURE and st.current_button is not None:
+            self.lbl_right_title.setText("Guía del gesto")
+            self.guide_card.show()
             self.failure_options_panel.hide()
             self.right_scroll.hide()
             self.neutral_recovery_panel.hide()
             self.btn_skip_attempt.show()
+
             self.top_left_indicator.setStyleSheet(
-                "QFrame { background-color: #161a22; border: 2px solid #0a84ff; border-radius: 12px; }"
+                f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+                f"border: 2px solid {COLORS['accent']}; border-radius: 12px; }}"
             )
-            self.lbl_top_left_button.setText(f"Botón: {st.current_button}")
+            self.lbl_top_left_button.setText(
+                f"Botón: {st.current_button} · «{st.current_label}»"
+            )
             self.lbl_top_left_button.setStyleSheet(
-                "font-size: 15px; font-weight: 800; color: #0a84ff; border: none;"
+                f"font-size: 14px; font-weight: 800; color: {COLORS['accent']}; border: none;"
             )
             self.lbl_top_left_label.setText(f"Etiqueta: «{st.current_label}»")
             self.target_card.setStyleSheet("")
@@ -479,38 +849,45 @@ class PreTestDialog(QDialog):
                 f"{min(st.attempts_used + 1, st.max_attempts)}/{st.max_attempts}"
             )
             self.lbl_target_button.setText(st.current_button)
-            self.lbl_target_button.setStyleSheet("font-size: 28px; font-weight: 800; color: #0a84ff;")
-            self.lbl_target_label.setText(f"Tu gesto: «{st.current_label}»")
-            pct = int(
-                max(0.0, min(1.0, st.remaining_s / max(0.1, self.controller.config.attempt_timeout_s)))
-                * 100
+            self.lbl_target_button.setStyleSheet(
+                f"font-size: 30px; font-weight: 800; color: {COLORS['accent']}; border: none;"
             )
+            self.lbl_target_label.setText(f"Tu gesto: «{st.current_label}»")
+            timeout_s = self.controller.config.attempt_timeout_s if self.controller else 8.0
+            pct = int(max(0.0, min(1.0, st.remaining_s / max(0.1, timeout_s))) * 100)
             self.progress_time.setValue(pct)
             self.progress_time.setFormat(f"Tiempo restante: {st.remaining_s:.1f} s")
-            self.overlay.set_pretest_badge(
-                f"{st.current_button}: {st.current_label}", recognized=False
+
+            self.lbl_guide_cue.setText(st.current_button)
+            self.lbl_guide_subcue.setText(f"«{st.current_label}»")
+            self.lbl_guide_instruction.setText(
+                f"Realiza el gesto «{st.current_label}» para activar {st.current_button} y "
+                "mantenlo un instante hasta ver el destello verde «¡Reconocido!»."
             )
             return
 
         if st.phase == PreTestPhase.RECOGNIZED_FLASH and st.current_button is not None:
-            # R8.9 [C]: botón en verde + «¡Reconocido!»
+            # R8.9 [C]: destello verde «¡Reconocido!»
             self.top_left_indicator.setStyleSheet(
-                "QFrame { background-color: #0e2416; border: 2px solid #30d158; border-radius: 12px; }"
+                f"QFrame {{ background-color: #0E2416; border: 2px solid {COLORS['success']}; border-radius: 12px; }}"
             )
             self.lbl_top_left_button.setText(f"¡Reconocido! — {st.current_button}")
             self.lbl_top_left_button.setStyleSheet(
-                "font-size: 15px; font-weight: 800; color: #30d158; border: none;"
+                f"font-size: 14px; font-weight: 800; color: {COLORS['success']}; border: none;"
             )
             self.lbl_top_left_label.setText(f"Etiqueta: «{st.current_label}»")
             self.target_card.setStyleSheet(
-                "QFrame[card='true'] { background-color: #0e2416; border: 1.5px solid #30d158; border-radius: 14px; }"
+                f"QFrame[card='true'] {{ background-color: #0E2416; border: 1.5px solid {COLORS['success']}; border-radius: 14px; }}"
             )
             self.lbl_target_button.setText(f"¡Reconocido! — {st.current_button}")
-            self.lbl_target_button.setStyleSheet("font-size: 26px; font-weight: 800; color: #30d158;")
+            self.lbl_target_button.setStyleSheet(
+                f"font-size: 28px; font-weight: 800; color: {COLORS['success']}; border: none;"
+            )
             self.lbl_target_label.setText(f"Gesto «{st.current_label}» verificado correctamente.")
             self.progress_time.setValue(100)
             self.progress_time.setFormat("¡Reconocido!")
-            self.overlay.set_pretest_badge(f"¡Reconocido! {st.current_button}", recognized=True)
+            self.lbl_guide_cue.setText("¡Reconocido!")
+            self.lbl_guide_subcue.setText(f"{st.current_button} verificado")
             return
 
         if st.phase == PreTestPhase.APPROVED:
@@ -521,47 +898,52 @@ class PreTestDialog(QDialog):
             return
 
         if st.phase == PreTestPhase.FAILED:
-            # Pausar la prueba sin bloquear al usuario ni obligarlo a cambiar de configuración
             self._tick_timer.stop()
-            self.vision.set_recognition_enabled(False)
+            if self.vision is not None:
+                self.vision.set_recognition_enabled(False)
 
             self.failed_button = st.failed_button
+            self.lbl_right_title.setText("Opciones de recuperación")
+            self.guide_card.hide()
+            self.neutral_recovery_panel.hide()
+            self.btn_skip_attempt.hide()
+
             self.top_left_indicator.setStyleSheet(
-                "QFrame { background-color: #291214; border: 2px solid #ff453a; border-radius: 12px; }"
+                f"QFrame {{ background-color: #291214; border: 2px solid {COLORS['danger']}; border-radius: 12px; }}"
             )
             self.lbl_top_left_button.setText(f"Prueba pausada — {st.failed_button}")
             self.lbl_top_left_button.setStyleSheet(
-                "font-size: 15px; font-weight: 800; color: #ff453a; border: none;"
+                f"font-size: 14px; font-weight: 800; color: {COLORS['danger']}; border: none;"
             )
             self.lbl_top_left_label.setText("2/2 intentos fallidos — Elige una opción")
             self.target_card.setStyleSheet(
-                "QFrame[card='true'] { background-color: #291214; border: 1.5px solid #ff453a; border-radius: 14px; }"
+                f"QFrame[card='true'] {{ background-color: #291214; border: 1.5px solid {COLORS['danger']}; border-radius: 14px; }}"
             )
             self.lbl_step.setText("Prueba previa pausada (2/2 intentos fallidos)")
             self.lbl_target_button.setText(f"Fallo en: {st.failed_button}")
-            self.lbl_target_button.setStyleSheet("font-size: 24px; font-weight: 800; color: #ff453a;")
+            self.lbl_target_button.setStyleSheet(
+                f"font-size: 26px; font-weight: 800; color: {COLORS['danger']}; border: none;"
+            )
             self.lbl_target_label.setText(
                 f"No se pudo reconocer «{st.failed_button}» tras 2 intentos. "
-                "Recomendamos recalibrar o volver a intentarlo."
+                "Elige una opción en el panel derecho para continuar."
             )
             self.progress_time.setValue(0)
             self.progress_time.setFormat("Prueba pausada")
-            self.btn_skip_attempt.hide()
-            self.neutral_recovery_panel.hide()
 
-            # Actualizar textos de la recomendación y juegos afectados para las 4 opciones
+            prof_name = self.profile.name if self.profile is not None else "la configuración"
             self.lbl_failure_recommendation.setText(
                 f"Recomendación: recalibra «{st.failed_button}» o vuelve a intentar la prueba "
-                f"con «{self.profile.name}»:"
+                f"con «{prof_name}»:"
             )
             if self.assigned_games:
                 games_str = ", ".join(self.assigned_games)
                 self.lbl_failure_affected_games.setText(
-                    f"Juegos de esta consola que usan «{self.profile.name}»: {games_str}."
+                    f"Juegos de esta consola que usan «{prof_name}»: {games_str}."
                 )
             else:
                 self.lbl_failure_affected_games.setText(
-                    f"«{self.profile.name}» es la base actual de esta consola."
+                    f"«{prof_name}» es la base actual de esta consola."
                 )
 
             self.btn_recal_single.setText(
@@ -573,7 +955,6 @@ class PreTestDialog(QDialog):
             )
             self.right_scroll.show()
             self.failure_options_panel.show()
-            self.overlay.set_pretest_badge(f"Pausada: {st.failed_button}", recognized=False)
 
     # ------------------------------------------------------------------
     # Handlers de las 4 opciones tras fallar 2 intentos + recuperación neutral
@@ -581,34 +962,40 @@ class PreTestDialog(QDialog):
 
     def _on_retry_test(self) -> None:
         """Opción 1: «Volver a intentar prueba» (reinicia intentos con la configuración actual)."""
+        if self.controller is None:
+            return
         self.selected_failure_action = PreTestFailureAction.RETRY_TEST
         self.failed_button = None
         self.failure_options_panel.hide()
         self.right_scroll.hide()
+        self.guide_card.show()
         st = self.controller.retry_test(time.perf_counter())
-        self.vision.set_recognition_enabled(True)
+        if self.vision is not None:
+            self.vision.set_recognition_enabled(True)
         self._tick_timer.start()
         self._render_status(st)
 
     @property
     def keep_camera_alive(self) -> bool:
-        """True cuando el diálogo transfiere el stream activo de VisionService a Calibración."""
+        """True cuando la vista transfiere el stream activo de VisionService a Calibración."""
         return self._keep_camera_alive
 
     def _handoff_camera_to_calibration(self) -> None:
         """Cede la sesión activa de VisionService a CalibrationView sin llamar a stop_camera()."""
         self._keep_camera_alive = True
-        self.vision.set_sendinput_enabled(False)
-        self.vision.set_recognition_enabled(False)
+        if self.vision is not None:
+            self.vision.set_sendinput_enabled(False)
+            self.vision.set_recognition_enabled(False)
         self._disconnect_vision()
-        self.overlay.force_close()
+        if self.overlay is not None:
+            self.overlay.force_close()
 
     def _on_recalibrate_single(self) -> None:
         """Opción 2: «Recalibrar solo este botón (actualizar actual)»."""
         self.selected_failure_action = PreTestFailureAction.RECALIBRATE_BUTTON_UPDATE
         btn = self.failed_button
         self._handoff_camera_to_calibration()
-        self.reject()
+        self._finish_modal(self.Rejected)
         if btn:
             self.recalibrate_button_chosen.emit(btn)
 
@@ -617,7 +1004,7 @@ class PreTestDialog(QDialog):
         self.selected_failure_action = PreTestFailureAction.RECALIBRATE_BUTTON_NEW_VERSION
         btn = self.failed_button
         self._handoff_camera_to_calibration()
-        self.reject()
+        self._finish_modal(self.Rejected)
         if btn:
             self.recalibrate_button_new_version_chosen.emit(btn)
 
@@ -625,22 +1012,55 @@ class PreTestDialog(QDialog):
         """Opción 4: «Recalibrar configuración completa»."""
         self.selected_failure_action = PreTestFailureAction.RECALIBRATE_FULL
         self._handoff_camera_to_calibration()
-        self.reject()
+        self._finish_modal(self.Rejected)
         self.recalibrate_full_profile_requested.emit()
 
     def _on_recalibrate_new(self) -> None:
         self._handoff_camera_to_calibration()
-        self.reject()
+        self._finish_modal(self.Rejected)
         self.recalibrate_new_profile_requested.emit()
 
     def _on_choose_other(self) -> None:
         self._disconnect_vision()
-        self.overlay.force_close()
-        self.reject()
+        if self.overlay is not None:
+            self.overlay.force_close()
+        self._finish_modal(self.Rejected)
         self.choose_other_profile_requested.emit()
+
+    # ------------------------------------------------------------------
+    # Compatibilidad QDialog para tests unitarios (`exec`, `accept`, `reject`)
+    # ------------------------------------------------------------------
+
+    def _finish_modal(self, code: int) -> None:
+        self._result_code = code
+        if self._modal_loop is not None and self._modal_loop.isRunning():
+            self._modal_loop.exit(code)
+
+    def accept(self) -> None:
+        self.approved = True
+        self._disconnect_vision()
+        self._finish_modal(self.Accepted)
+        self.approved_finished.emit()
 
     def reject(self) -> None:
         self._disconnect_vision()
-        if not self.approved:
+        if not self.approved and self.overlay is not None:
             self.overlay.force_close()
-        super().reject()
+        self._finish_modal(self.Rejected)
+        self.cancelled_requested.emit()
+
+    def exec(self) -> int:
+        """Compatibilidad con tests que invocan `PreTestDialog(...).exec()` de forma modal."""
+        self._result_code = self.Rejected
+        self.setWindowModality(Qt.ApplicationModal)
+        self.show()
+        loop = QEventLoop(self)
+        self._modal_loop = loop
+        code = loop.exec()
+        self._modal_loop = None
+        self.hide()
+        return int(code)
+
+
+# Alias de compatibilidad retroactiva
+PreTestDialog = PreTestView
