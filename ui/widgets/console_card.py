@@ -25,6 +25,8 @@ from ui.theme.layout import (
     CONSOLE_DISPLAY_TITLES,
     CONSOLE_GRADIENTS,
     cover_gradient,
+    format_rom_title,
+    render_console_silhouette_pixmap,
     tag_stylesheet,
 )
 from ui.widgets.controller_diagram import ControllerDiagramWidget
@@ -64,7 +66,9 @@ class _ReadOnlyCatalogPopup(QDialog):
             lbl_loc.setStyleSheet(f"color: {COLORS['accent']}; font-weight: 700; font-size: 12.5px;")
             root.addWidget(lbl_loc)
             for rom in local_roms[:8]:
-                row = QLabel(f"• {rom.title} ({rom.extension}) — {rom.verification_status}")
+                row = QLabel(
+                    f"• {format_rom_title(rom.title)} ({rom.extension}) — {rom.verification_status}"
+                )
                 row.setStyleSheet(f"color: {COLORS['text_primary']}; font-size: 12.5px;")
                 root.addWidget(row)
 
@@ -219,15 +223,16 @@ class ConsoleCard(QFrame):
         v.setContentsMargins(16, 14, 16, 14)
         v.setSpacing(6)
 
-        # Fila superior: icono grande + píldora catálogo
+        # Fila superior: silueta SVG propia del mando (MIT-safe) + píldora catálogo
         top = QHBoxLayout()
         top.setSpacing(8)
-        icon_lbl = QLabel("✚" if console_id == "prototipo" else "▭", self)
-        icon_lbl.setStyleSheet(
-            "color: rgba(255, 255, 255, 0.90); font-size: 34px; font-weight: 700; "
-            "background: transparent; border: none;"
+        self.lbl_silhouette = QLabel(self)
+        self.lbl_silhouette.setPixmap(
+            render_console_silhouette_pixmap(console_id, width=62, height=38, color="#FFFFFF")
         )
-        top.addWidget(icon_lbl)
+        self.lbl_silhouette.setFixedSize(64, 40)
+        self.lbl_silhouette.setStyleSheet("background: transparent; border: none;")
+        top.addWidget(self.lbl_silhouette, alignment=Qt.AlignLeft | Qt.AlignTop)
         top.addStretch()
 
         self.btn_catalog = QPushButton("catálogo", self)
@@ -308,7 +313,7 @@ class ConsoleCard(QFrame):
         ref = get_console_catalog(self.console_id)
         lines = [f"Juegos de {CONSOLE_DISPLAY_TITLES.get(self.console_id, ctrl.display_name)} (solo lectura):"]
         for rom in self._local_roms[:5]:
-            lines.append(f"• {rom.title} ({rom.extension})")
+            lines.append(f"• {format_rom_title(rom.title)} ({rom.extension})")
         for entry in ref[:6]:
             mark = "✓" if entry.status == VerificationStatus.PROBADO_Y_APROBADO else "•"
             lines.append(f"{mark} {entry.title}")

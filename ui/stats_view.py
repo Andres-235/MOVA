@@ -1,25 +1,41 @@
-"""Vista Estadísticas fiel a design_reference.html conectada a ScoreStore y MovaRepository."""
+"""Vista Estadísticas completa (R11.2) conectada a ScoreStore y MovaRepository."""
 
 from __future__ import annotations
 
 from typing import Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from database.repository import MovaRepository, UserRecord
 from games import MINIGAME_CATALOG, ScoreStore
-from ui.theme.layout import COLORS
+from ui.theme.layout import COLORS, format_rom_title
+
+
+def format_playtime(total_seconds: float) -> str:
+    """Formatea tiempo total jugado en horas y minutos (`0 min`, `24 min`, `1 h 15 min`)."""
+    secs = max(0, int(round(float(total_seconds or 0.0))))
+    total_mins = secs // 60
+    if total_mins == 0 and secs > 0:
+        return "1 min"
+    hours, mins = divmod(total_mins, 60)
+    if hours > 0:
+        return f"{hours} h {mins} min" if mins > 0 else f"{hours} h"
+    return f"{mins} min"
 
 
 class StatsView(QWidget):
-    """Resumen local de partidas, récords y sesiones sin gestos del usuario activo."""
+    """Resumen local de tiempo jugado, gesto más usado, partidas, récords y barras proporcionales."""
 
     def __init__(
         self,
@@ -32,6 +48,8 @@ class StatsView(QWidget):
         self._repository: Optional[MovaRepository] = None
         self._user: Optional[UserRecord] = None
         self._stats_enabled: bool = True
+        self._gesture_counts: dict[str, int] = {}
+        self._top_gesture_override: Optional[str] = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -46,60 +64,95 @@ class StatsView(QWidget):
         root.setContentsMargins(32, 28, 32, 32)
         root.setSpacing(16)
 
-        lbl_h = QLabel("Estadísticas")
+        center_row = QHBoxLayout()
+        center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.addStretch(1)
+
+        container = QWidget(content)
+        self._container = container
+        container.setMaximumWidth(1200)
+        container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        cv = QVBoxLayout(container)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(16)
+
+        lbl_h = QLabel("Estadísticas", container)
         lbl_h.setProperty("role", "hero")
-        root.addWidget(lbl_h)
+        cv.addWidget(lbl_h)
 
         self.lbl_disabled_notice = QLabel(
-            "La recopilación local está desactivada en Ajustes."
+            "La recopilación local está desactivada en Ajustes.", container
         )
         self.lbl_disabled_notice.setProperty("role", "subtitle")
         self.lbl_disabled_notice.hide()
-        root.addWidget(self.lbl_disabled_notice)
+        cv.addWidget(self.lbl_disabled_notice)
 
-        # 3 tarjetas KPI (.panel)
-        kpi_row = QHBoxLayout()
-        kpi_row.setSpacing(16)
+        # Fila superior de 5 KPIs (R11.2): Tiempo total, Gesto más usado, Partidas, Juegos, Sin gestos
+        kpi_grid = QGridLayout()
+        kpi_grid.setSpacing(14)
 
+        self.lbl_kpi_playtime, card_playtime = self._make_kpi_card(
+            "0 min", "tiempo total jugado", accent=True
+        )
+        self.lbl_kpi_top_gesture, card_gesture = self._make_kpi_card(
+            "Sin datos", "gesto más usado", compact_value=True
+        )
         self.lbl_kpi_sessions, card_sessions = self._make_kpi_card("0", "partidas jugadas")
         self.lbl_kpi_games, card_games = self._make_kpi_card("0", "juegos jugados")
         self.lbl_kpi_nogest, card_nogest = self._make_kpi_card("0", "partidas sin gestos")
 
-        kpi_row.addWidget(card_sessions)
-        kpi_row.addWidget(card_games)
-        kpi_row.addWidget(card_nogest)
-        root.addLayout(kpi_row)
+        for col, card in enumerate(
+            (card_playtime, card_gesture, card_sessions, card_games, card_nogest)
+        ):
+            kpi_grid.addWidget(card, 0, col)
+            kpi_grid.setColumnStretch(col, 1)
+        cv.addLayout(kpi_grid)
 
-        lbl_sec = QLabel("Más jugados")
+        lbl_sec = QLabel("Más jugados", container)
         lbl_sec.setProperty("role", "section")
-        lbl_sec.setContentsMargins(0, 12, 0, 0)
-        root.addWidget(lbl_sec)
+        lbl_sec.setContentsMargins(0, 10, 0, 0)
+        cv.addWidget(lbl_sec)
 
-        self._rows_panel = QFrame(content)
+        self._rows_panel = QFrame(container)
         self._rows_panel.setProperty("panel", True)
         self._rows_layout = QVBoxLayout(self._rows_panel)
-        self._rows_layout.setContentsMargins(18, 12, 18, 12)
+        self._rows_layout.setContentsMargins(20, 14, 20, 14)
         self._rows_layout.setSpacing(0)
-        root.addWidget(self._rows_panel)
+        cv.addWidget(self._rows_panel)
+
+        center_row.addWidget(container, stretch=1000)
+        center_row.addStretch(1)
+        root.addLayout(center_row)
         root.addStretch(1)
 
         scroll.setWidget(content)
         outer.addWidget(scroll)
 
-    def _make_kpi_card(self, value: str, caption: str) -> tuple[QLabel, QFrame]:
-        card = QFrame(self._content)
+    def _make_kpi_card(
+        self,
+        value: str,
+        caption: str,
+        *,
+        accent: bool = False,
+        compact_value: bool = False,
+    ) -> tuple[QLabel, QFrame]:
+        card = QFrame(self._container)
         card.setProperty("panel", True)
         v = QVBoxLayout(card)
-        v.setContentsMargins(20, 18, 20, 18)
+        v.setContentsMargins(18, 16, 18, 16)
         v.setSpacing(4)
-        lbl_val = QLabel(value)
+        font_sz = "22px" if compact_value else "28px"
+        val_color = COLORS["accent"] if accent else COLORS["text_primary"]
+        lbl_val = QLabel(value, card)
+        lbl_val.setWordWrap(compact_value)
         lbl_val.setStyleSheet(
-            f"font-size: 32px; font-weight: 800; color: {COLORS['text_primary']}; border: none;"
+            f"font-size: {font_sz}; font-weight: 800; color: {val_color}; border: none;"
         )
         v.addWidget(lbl_val)
-        lbl_cap = QLabel(caption)
+        lbl_cap = QLabel(caption, card)
         lbl_cap.setStyleSheet(f"font-size: 13px; color: {COLORS['text_muted']}; border: none;")
         v.addWidget(lbl_cap)
+        v.addStretch(1)
         return lbl_val, card
 
     def set_context(
@@ -119,6 +172,69 @@ class StatsView(QWidget):
         self._stats_enabled = bool(enabled)
         self.lbl_disabled_notice.setVisible(not self._stats_enabled)
 
+    def record_gesture_activation(self, gesture_label: str) -> None:
+        """Registra una activación local de gesto para enriquecer el KPI «Gesto más usado»."""
+        clean = str(gesture_label or "").strip()
+        if not clean:
+            return
+        self._gesture_counts[clean] = self._gesture_counts.get(clean, 0) + 1
+        self._update_top_gesture_kpi()
+
+    def set_top_gesture(self, gesture_label: Optional[str]) -> None:
+        clean = str(gesture_label or "").strip()
+        self._top_gesture_override = clean or None
+        self._update_top_gesture_kpi()
+
+    def _extract_seconds_from_info(self, info: dict) -> float:
+        for key in ("play_time_seconds", "total_seconds", "duration_seconds", "play_time_s"):
+            val = info.get(key)
+            if isinstance(val, (int, float)) and val > 0:
+                return float(val)
+        for key in ("play_time_minutes", "minutes_played", "total_minutes"):
+            val = info.get(key)
+            if isinstance(val, (int, float)) and val > 0:
+                return float(val) * 60.0
+        return 0.0
+
+    def _resolve_top_gesture(self, summary: dict) -> str:
+        if self._top_gesture_override:
+            return self._top_gesture_override
+
+        counts: dict[str, int] = dict(self._gesture_counts)
+        for info in summary.values():
+            if not isinstance(info, dict):
+                continue
+            gmap = info.get("gesture_counts") or info.get("button_counts")
+            if isinstance(gmap, dict):
+                for k, v in gmap.items():
+                    if isinstance(v, (int, float)) and v > 0:
+                        counts[str(k)] = counts.get(str(k), 0) + int(v)
+            top = info.get("most_used_gesture") or info.get("top_gesture")
+            if isinstance(top, str) and top.strip():
+                counts[top.strip()] = counts.get(top.strip(), 0) + 1
+
+        # Revisar también conteo a nivel de perfil en ScoreStore si existe
+        try:
+            raw = self.score_store._load_raw()
+            prof_raw = raw.get("profiles", {}).get(self._account_id, {})
+            if isinstance(prof_raw, dict):
+                gmap = prof_raw.get("gesture_counts") or prof_raw.get("button_counts")
+                if isinstance(gmap, dict):
+                    for k, v in gmap.items():
+                        if isinstance(v, (int, float)) and v > 0:
+                            counts[str(k)] = counts.get(str(k), 0) + int(v)
+        except Exception:
+            pass
+
+        if not counts:
+            return "Sin datos"
+        best_label, _ = max(counts.items(), key=lambda kv: kv[1])
+        return best_label
+
+    def _update_top_gesture_kpi(self, summary: Optional[dict] = None) -> None:
+        src = summary if summary is not None else self.score_store.get_summary(self._account_id)
+        self.lbl_kpi_top_gesture.setText(self._resolve_top_gesture(src))
+
     def _friendly_title(self, key: str) -> str:
         for d in MINIGAME_CATALOG:
             if d.score_key == key or d.id == key:
@@ -126,21 +242,24 @@ class StatsView(QWidget):
         if key.startswith("retroarch_"):
             parts = key.split("_", 2)
             if len(parts) == 3:
-                return f"{parts[2]} ({parts[1].upper()})"
+                return f"{format_rom_title(parts[2])} ({parts[1].upper()})"
         if key.startswith("rom:"):
-            return key[4:].title()
+            return format_rom_title(key[4:])
         return key
 
     def refresh(self) -> None:
         self.lbl_disabled_notice.setVisible(not self._stats_enabled)
 
         summary = self.score_store.get_summary(self._account_id)
-        merged: dict[str, dict[str, int]] = {}
+        merged: dict[str, dict[str, float]] = {}
         for gkey, info in summary.items():
+            if not isinstance(info, dict):
+                continue
             merged[gkey] = {
-                "best_score": int(info.get("best_score", 0)),
-                "sessions_gestos": int(info.get("sessions_gestos", 0)),
-                "sessions_sin_gestos": int(info.get("sessions_sin_gestos", 0)),
+                "best_score": float(int(info.get("best_score", 0))),
+                "sessions_gestos": float(int(info.get("sessions_gestos", 0))),
+                "sessions_sin_gestos": float(int(info.get("sessions_sin_gestos", 0))),
+                "play_seconds": self._extract_seconds_from_info(info),
             }
 
         if self._repository is not None and self._user is not None:
@@ -148,25 +267,40 @@ class StatsView(QWidget):
                 for rec in self._repository.list_game_scores(self._user.id):
                     entry = merged.setdefault(
                         rec.game_id,
-                        {"best_score": 0, "sessions_gestos": 0, "sessions_sin_gestos": 0},
+                        {
+                            "best_score": 0.0,
+                            "sessions_gestos": 0.0,
+                            "sessions_sin_gestos": 0.0,
+                            "play_seconds": 0.0,
+                        },
                     )
-                    entry["best_score"] = max(entry["best_score"], int(rec.high_score))
-                    total_local = entry["sessions_gestos"] + entry["sessions_sin_gestos"]
+                    entry["best_score"] = max(entry["best_score"], float(int(rec.high_score)))
+                    total_local = int(entry["sessions_gestos"] + entry["sessions_sin_gestos"])
                     if rec.play_count > total_local:
-                        entry["sessions_gestos"] += rec.play_count - total_local
+                        entry["sessions_gestos"] += float(rec.play_count - total_local)
+                    rec_secs = float(
+                        getattr(rec, "play_time_seconds", 0.0)
+                        or getattr(rec, "total_seconds", 0.0)
+                        or 0.0
+                    )
+                    if rec_secs > entry["play_seconds"]:
+                        entry["play_seconds"] = rec_secs
             except Exception:
                 pass
 
-        total_sessions = sum(
-            v["sessions_gestos"] + v["sessions_sin_gestos"] for v in merged.values()
+        total_sessions = int(
+            sum(v["sessions_gestos"] + v["sessions_sin_gestos"] for v in merged.values())
         )
-        total_nogest = sum(v["sessions_sin_gestos"] for v in merged.values())
+        total_nogest = int(sum(v["sessions_sin_gestos"] for v in merged.values()))
+        total_seconds = sum(v["play_seconds"] for v in merged.values())
         games_played = sum(
             1
             for v in merged.values()
             if (v["sessions_gestos"] + v["sessions_sin_gestos"]) > 0 or v["best_score"] > 0
         )
 
+        self.lbl_kpi_playtime.setText(format_playtime(total_seconds))
+        self._update_top_gesture_kpi(summary)
         self.lbl_kpi_sessions.setText(str(total_sessions))
         self.lbl_kpi_games.setText(str(games_played))
         self.lbl_kpi_nogest.setText(str(total_nogest))
@@ -182,16 +316,25 @@ class StatsView(QWidget):
             merged.items(),
             key=lambda kv: (
                 kv[1]["sessions_gestos"] + kv[1]["sessions_sin_gestos"],
+                kv[1]["play_seconds"],
                 kv[1]["best_score"],
             ),
             reverse=True,
         )
         if not ranked:
-            empty = QLabel("Todavía no hay partidas.")
+            empty = QLabel("Todavía no hay partidas.", self._rows_panel)
             empty.setProperty("role", "subtitle")
             empty.setContentsMargins(0, 8, 0, 8)
             self._rows_layout.addWidget(empty)
             return
+
+        max_metric = max(
+            max(
+                (info["sessions_gestos"] + info["sessions_sin_gestos"])
+                for _, info in ranked
+            ),
+            1.0,
+        )
 
         for idx, (gkey, info) in enumerate(ranked):
             row = QFrame(self._rows_panel)
@@ -202,22 +345,40 @@ class StatsView(QWidget):
             )
             row.setStyleSheet(f"QFrame {{ background: transparent; {border_bot} }}")
             rh = QHBoxLayout(row)
-            rh.setContentsMargins(2, 10, 2, 10)
+            rh.setContentsMargins(4, 12, 4, 12)
+            rh.setSpacing(16)
 
-            lbl_n = QLabel(self._friendly_title(gkey))
+            lbl_n = QLabel(self._friendly_title(gkey), row)
+            lbl_n.setMinimumWidth(200)
             lbl_n.setStyleSheet(
-                f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 600; border: none;"
+                f"color: {COLORS['text_primary']}; font-size: 14.5px; font-weight: 700; border: none;"
             )
-            rh.addWidget(lbl_n, stretch=1)
+            rh.addWidget(lbl_n, stretch=2)
 
-            sessions = info["sessions_gestos"] + info["sessions_sin_gestos"]
+            sessions = int(info["sessions_gestos"] + info["sessions_sin_gestos"])
+            bar = QProgressBar(row)
+            bar.setRange(0, 100)
+            bar.setValue(max(4, int(round((sessions / max_metric) * 100.0))) if sessions > 0 else 0)
+            bar.setTextVisible(False)
+            bar.setFixedHeight(10)
+            bar.setStyleSheet(
+                f"QProgressBar {{ background-color: {COLORS['bg_elevated']}; border: none; "
+                "border-radius: 5px; max-height: 10px; min-height: 10px; } "
+                f"QProgressBar::chunk {{ background-color: {COLORS['accent']}; border-radius: 5px; }}"
+            )
+            rh.addWidget(bar, stretch=3)
+
+            time_str = format_playtime(info["play_seconds"])
+            best_score = int(info["best_score"])
             detail = (
-                f"Récord: {info['best_score']}  ·  "
+                f"{time_str}  ·  Récord: {best_score}  ·  "
                 f"{sessions} partida{'s' if sessions != 1 else ''}"
             )
-            lbl_v = QLabel(detail)
+            lbl_v = QLabel(detail, row)
+            lbl_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            lbl_v.setMinimumWidth(240)
             lbl_v.setStyleSheet(
                 f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 600; border: none;"
             )
-            rh.addWidget(lbl_v)
+            rh.addWidget(lbl_v, stretch=2)
             self._rows_layout.addWidget(row)

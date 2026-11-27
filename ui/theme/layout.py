@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Optional
 
 import cv2
@@ -178,6 +179,136 @@ def render_svg_icon(svg_body: str, color: str = "#E5E7EB", size: int = 20) -> QI
         pixmap.setDevicePixelRatio(float(dpr))
         icon.addPixmap(pixmap)
     return icon
+
+
+# Siluetas vectoriales originales y minimalistas de mandos por consola (arte propio MIT-safe)
+CONSOLE_SILHOUETTE_SVGS: dict[str, str] = {
+    "atari2600": (
+        '<rect x="14" y="21" width="36" height="15" rx="3.5" fill="none" stroke="{color}" stroke-width="2.2"/>'
+        '<circle cx="21" cy="27" r="2.6" fill="{color}"/>'
+        '<circle cx="35" cy="28" r="4.5" fill="none" stroke="{color}" stroke-width="2"/>'
+        '<line x1="35" y1="24" x2="35" y2="11" stroke="{color}" stroke-width="3.2" stroke-linecap="round"/>'
+        '<circle cx="35" cy="8.5" r="3.8" fill="{color}"/>'
+    ),
+    "nes": (
+        '<rect x="5" y="9" width="54" height="24" rx="4" fill="none" stroke="{color}" stroke-width="2.2"/>'
+        '<path d="M16 15v12M10 21h12" stroke="{color}" stroke-width="3.4" stroke-linecap="round"/>'
+        '<line x1="27" y1="24" x2="31" y2="24" stroke="{color}" stroke-width="2.2" stroke-linecap="round"/>'
+        '<line x1="34" y1="24" x2="38" y2="24" stroke="{color}" stroke-width="2.2" stroke-linecap="round"/>'
+        '<circle cx="45" cy="23" r="3" fill="{color}"/>'
+        '<circle cx="52.5" cy="20" r="3" fill="{color}"/>'
+    ),
+    "snes": (
+        '<path d="M18 11h28a10 10 0 0 1 0 20H41l-4-3H27l-4 3h-5a10 10 0 0 1 0-20Z" '
+        'fill="none" stroke="{color}" stroke-width="2.2" stroke-linejoin="round"/>'
+        '<path d="M17 16v10M12 21h10" stroke="{color}" stroke-width="3" stroke-linecap="round"/>'
+        '<line x1="28" y1="22.5" x2="31" y2="20" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+        '<line x1="33.5" y1="22.5" x2="36.5" y2="20" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+        '<circle cx="47" cy="16.5" r="2.1" fill="{color}"/>'
+        '<circle cx="47" cy="25.5" r="2.1" fill="{color}"/>'
+        '<circle cx="42.5" cy="21" r="2.1" fill="{color}"/>'
+        '<circle cx="51.5" cy="21" r="2.1" fill="{color}"/>'
+    ),
+    "genesis": (
+        '<path d="M18 9c8-2 20-2 28 0 7 2 12 8 11 16-1 6-6 9-11 7l-6-3H24l-6 3'
+        'c-5 2-10-1-11-7-1-8 4-14 11-16Z" fill="none" stroke="{color}" stroke-width="2.2" stroke-linejoin="round"/>'
+        '<circle cx="19" cy="20" r="5.2" fill="none" stroke="{color}" stroke-width="2"/>'
+        '<path d="M19 16.5v7M15.5 20h7" stroke="{color}" stroke-width="2.2" stroke-linecap="round"/>'
+        '<circle cx="40" cy="23.5" r="2.1" fill="{color}"/>'
+        '<circle cx="45.5" cy="21.5" r="2.1" fill="{color}"/>'
+        '<circle cx="51" cy="19.5" r="2.1" fill="{color}"/>'
+        '<circle cx="41.5" cy="17.5" r="1.5" fill="{color}" opacity="0.75"/>'
+        '<circle cx="46.5" cy="16" r="1.5" fill="{color}" opacity="0.75"/>'
+        '<circle cx="51.5" cy="14.5" r="1.5" fill="{color}" opacity="0.75"/>'
+    ),
+    "prototipo": (
+        '<rect x="8" y="8" width="48" height="26" rx="7" fill="none" stroke="{color}" stroke-width="2.2"/>'
+        '<path d="M20 14.5v13M13.5 21h13" stroke="{color}" stroke-width="3.4" stroke-linecap="round"/>'
+        '<circle cx="44" cy="17.5" r="3.4" fill="{color}"/>'
+        '<circle cx="38" cy="26" r="2.6" fill="none" stroke="{color}" stroke-width="2.2"/>'
+    ),
+}
+
+
+def render_console_silhouette_pixmap(
+    console_id: str,
+    width: int = 60,
+    height: int = 38,
+    color: str = "#FFFFFF",
+) -> QPixmap:
+    """Renderiza la silueta SVG minimalista del mando de la consola en HiDPI."""
+    cid = (console_id or "prototipo").strip().lower()
+    body = CONSOLE_SILHOUETTE_SVGS.get(cid, CONSOLE_SILHOUETTE_SVGS["prototipo"]).format(
+        color=color
+    )
+    svg_xml = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40" viewBox="0 0 64 40">'
+        f"{body}</svg>"
+    )
+    renderer = QSvgRenderer(QByteArray(svg_xml.encode("utf-8")))
+    app = QApplication.instance()
+    dpr = 2.0
+    if app is not None and app.primaryScreen() is not None:
+        dpr = max(2.0, min(3.0, float(app.primaryScreen().devicePixelRatio())))
+    pixmap = QPixmap(max(1, int(width * dpr)), max(1, int(height * dpr)))
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    renderer.render(painter)
+    painter.end()
+    pixmap.setDevicePixelRatio(dpr)
+    return pixmap
+
+
+_ROM_EXT_RE = re.compile(
+    r"\.(?:a26|nes|sfc|smc|md|bin|gen|rom|zip|7z|gb|gba|gbc|sms|gg)$",
+    re.IGNORECASE,
+)
+_REGION_TOKENS: frozenset[str] = frozenset(
+    {"ntsc", "pal", "usa", "eur", "europe", "jpn", "japan", "world"}
+)
+_UPPER_ACRONYMS: frozenset[str] = frozenset(
+    {"ii", "iii", "iv", "vi", "vii", "nes", "snes", "hd", "3d", "2d", "dx", "ex", "vs", "tv", "rpg"}
+)
+
+
+def format_rom_title(raw_name: str) -> str:
+    """Convierte nombres crudos de ROM (`sheepitup_ntsc`, `pacman_2600.a26`) en títulos legibles."""
+    cleaned = _ROM_EXT_RE.sub("", str(raw_name or "").strip())
+    if not cleaned:
+        return "Juego sin título"
+
+    # Normalizar guiones bajos y guiones separadores sin romper paréntesis ya existentes
+    cleaned = cleaned.replace("_", " ")
+    cleaned = re.sub(r"(?<=\w)-(?=\w)", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+    tokens = cleaned.split(" ")
+    words: list[str] = []
+    tags: list[str] = []
+
+    for tok in tokens:
+        if tok.startswith("(") and tok.endswith(")") and len(tok) > 2:
+            inner = tok[1:-1].strip()
+            tags.append(f"({inner.upper() if inner.lower() in _REGION_TOKENS else inner})")
+            continue
+        low = tok.lower()
+        if low in _REGION_TOKENS:
+            tags.append(f"({low.upper()})")
+        elif low in _UPPER_ACRONYMS:
+            words.append(low.upper())
+        elif tok.isdigit():
+            words.append(tok)
+        elif any(c.isupper() for c in tok[1:]):
+            # Conservar camelCase/siglas mixtas existentes pero asegurar mayúscula inicial
+            words.append(tok[0].upper() + tok[1:])
+        else:
+            words.append(tok.capitalize())
+
+    base = " ".join(words).strip()
+    if tags:
+        return f"{base} {' '.join(tags)}".strip()
+    return base or cleaned
 
 # Degradados exactos de consolas según design_reference.html
 CONSOLE_GRADIENTS: dict[str, tuple[str, str]] = {

@@ -1,4 +1,4 @@
-"""Vista Biblioteca: juegos de todas las consolas separados por plataforma (design_reference.html)."""
+"""Vista Biblioteca: juegos de todas las consolas con nombres legibles y semántica de colores."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -24,9 +25,20 @@ from ui.theme.layout import (
     COLORS,
     CONSOLE_DISPLAY_TITLES,
     CONSOLE_GRADIENTS,
+    format_rom_title,
     tag_stylesheet,
 )
 from ui.widgets.console_card import GameCoverCard
+
+
+def _rom_status_badge(verification_status: object) -> tuple[str, str]:
+    """Devuelve `(etiqueta, kind)` con semántica estricta (`ok` verde, `no` ámbar, `in` rojo)."""
+    raw = str(verification_status or "").strip().lower()
+    if "incompat" in raw:
+        return "Incompatible", "in"
+    if "no verif" in raw or "sin probar" in raw:
+        return "Sin probar", "no"
+    return "ROM local", "ok"
 
 
 class LibraryView(QWidget):
@@ -57,35 +69,53 @@ class LibraryView(QWidget):
         root.setContentsMargins(32, 28, 32, 32)
         root.setSpacing(14)
 
-        lbl_h = QLabel("Biblioteca")
+        center_row = QHBoxLayout()
+        center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.addStretch(1)
+
+        container = QWidget(self._content)
+        self._container = container
+        container.setMaximumWidth(1200)
+        container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        cv = QVBoxLayout(container)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(14)
+
+        lbl_h = QLabel("Biblioteca", container)
         lbl_h.setProperty("role", "hero")
-        root.addWidget(lbl_h)
+        cv.addWidget(lbl_h)
 
-        lbl_sub = QLabel("Juegos jugables de todas las consolas, separados por plataforma.")
+        lbl_sub = QLabel(
+            "Juegos jugables de todas las consolas, separados por plataforma.", container
+        )
         lbl_sub.setProperty("role", "subtitle")
-        root.addWidget(lbl_sub)
+        cv.addWidget(lbl_sub)
 
-        # Píldoras de salto rápido por consola (.libjump)
+        # Píldoras de salto rápido por consola
         jump_row = QHBoxLayout()
         jump_row.setSpacing(8)
         for cid in ("prototipo", "atari2600", "nes", "snes", "genesis"):
-            g0, _ = CONSOLE_GRADIENTS[cid]
-            btn = QPushButton(f"●  {CONSOLE_DISPLAY_TITLES[cid]}")
+            btn = QPushButton(f"●  {CONSOLE_DISPLAY_TITLES[cid]}", container)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setStyleSheet(
                 f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
-                f"color: {COLORS['text_primary']}; border: 1px solid transparent; "
-                "border-radius: 99px; padding: 6px 14px; font-size: 12.5px; font-weight: 600; } "
-                f"QPushButton:hover {{ border-color: {COLORS['accent']}; }}"
+                f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
+                "border-radius: 99px; padding: 6px 14px; font-size: 13px; font-weight: 600; } "
+                f"QPushButton:hover {{ border-color: {COLORS['accent']}; }} "
+                f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
             )
             btn.clicked.connect(lambda _chk, c=cid: self._scroll_to_console(c))
             jump_row.addWidget(btn)
         jump_row.addStretch()
-        root.addLayout(jump_row)
+        cv.addLayout(jump_row)
 
         self._sections_layout = QVBoxLayout()
         self._sections_layout.setSpacing(24)
-        root.addLayout(self._sections_layout)
+        cv.addLayout(self._sections_layout)
+
+        center_row.addWidget(container, stretch=1000)
+        center_row.addStretch(1)
+        root.addLayout(center_row)
         root.addStretch(1)
 
         self.scroll.setWidget(self._content)
@@ -121,23 +151,26 @@ class LibraryView(QWidget):
         self._section_widgets.clear()
 
         for cid in ("prototipo", "atari2600", "nes", "snes", "genesis"):
-            sec = QWidget(self._content)
+            sec = QWidget(self._container)
             sv = QVBoxLayout(sec)
             sv.setContentsMargins(0, 8, 0, 0)
             sv.setSpacing(12)
 
-            items: list[tuple[str, str, str, str]] = []  # (game_id, title, status_label, status_kind)
+            items: list[tuple[str, str, str, str]] = []  # (game_id, display_title, status_label, status_kind)
             if cid == "prototipo":
                 for d in MINIGAME_CATALOG:
                     items.append((d.id, d.title, "Probado y aprobado", "ok"))
             else:
                 for rom in self._roms_by_console.get(cid, []):
-                    items.append((f"rom:{rom.title.lower()}", rom.title, "ROM local", "ok"))
+                    lbl, kind = _rom_status_badge(rom.verification_status)
+                    # Mantiene el game_id interno `rom:<stem>` intacto para lanzar el juego
+                    items.append((f"rom:{rom.title.lower()}", format_rom_title(rom.title), lbl, kind))
                 for cat in get_console_catalog(cid):
-                    if cat.status != VerificationStatus.INCOMPATIBLE:
-                        lbl = "Probado" if cat.status == VerificationStatus.PROBADO_Y_APROBADO else "Sin probar"
-                        kind = "ok" if cat.status == VerificationStatus.PROBADO_Y_APROBADO else "no"
-                        items.append((cat.id, cat.title, lbl, kind))
+                    if cat.status == VerificationStatus.PROBADO_Y_APROBADO:
+                        items.append((cat.id, cat.title, "Probado y aprobado", "ok"))
+                    elif cat.status == VerificationStatus.NO_VERIFICADO:
+                        items.append((cat.id, cat.title, "Sin probar", "no"))
+                    # Los incompatibles del catálogo de referencia se excluyen de juegos jugables
 
             g0, g1 = CONSOLE_GRADIENTS[cid]
             hdr = QHBoxLayout()
@@ -151,25 +184,27 @@ class LibraryView(QWidget):
             )
             hdr.addWidget(bar)
 
-            lbl_c = QLabel(CONSOLE_DISPLAY_TITLES[cid])
+            lbl_c = QLabel(CONSOLE_DISPLAY_TITLES[cid], sec)
             lbl_c.setStyleSheet(
                 f"font-size: 16.5px; font-weight: 700; color: {COLORS['text_primary']};"
             )
             hdr.addWidget(lbl_c)
 
             ok_n = sum(1 for _, _, _, k in items if k == "ok")
-            badge = QLabel(f"{ok_n}/{len(items)} listos")
+            badge = QLabel(f"{ok_n}/{len(items)} listos", sec)
             badge.setStyleSheet(tag_stylesheet("ok" if ok_n else "no"))
             hdr.addWidget(badge)
             hdr.addStretch()
 
-            lbl_n = QLabel(f"{len(items)} juego{'s' if len(items) != 1 else ''}")
+            lbl_n = QLabel(f"{len(items)} juego{'s' if len(items) != 1 else ''}", sec)
             lbl_n.setProperty("role", "muted")
             hdr.addWidget(lbl_n)
             sv.addLayout(hdr)
 
             grid = QGridLayout()
             grid.setSpacing(14)
+            for col in range(4):
+                grid.setColumnStretch(col, 1)
             for idx, (gid, gtitle, slabel, skind) in enumerate(items):
                 is_fav = (
                     self._library.is_favorite(cid, gid) if self._library is not None else False
