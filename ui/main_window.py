@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
@@ -68,6 +69,7 @@ from recognition.storage import (
     is_profile_feature_compatible,
     list_calibrations,
     load_calibration,
+    load_sensitivity_from_file,
     next_version_name,
     save_calibration,
     update_sensitivity_in_file,
@@ -94,6 +96,7 @@ from ui.theme.layout import (
     SVG_ICONS,
     load_app_icon,
     render_svg_icon,
+    style_scroll_area,
 )
 from ui.vision_service import VisionService
 
@@ -198,6 +201,7 @@ class _CollapsibleSidebarNav(QFrame):
 
         self.btn_toggle_collapse = QPushButton("", self)
         self.btn_toggle_collapse.setProperty("navBtn", True)
+        self.btn_toggle_collapse.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_toggle_collapse.setCursor(Qt.PointingHandCursor)
         self.btn_toggle_collapse.setFixedSize(44, 44)
         self.btn_toggle_collapse.setIcon(render_svg_icon(SVG_ICONS["menu_toggle"], "#9CA3AF", 20))
@@ -236,6 +240,7 @@ class _CollapsibleSidebarNav(QFrame):
                 btn = QPushButton(label, self)
                 btn.setProperty("navBtn", True)
                 btn.setCheckable(True)
+                btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.setMinimumHeight(44)
                 btn.setIconSize(QSize(20, 20))
@@ -256,6 +261,7 @@ class _CollapsibleSidebarNav(QFrame):
 
         self.btn_user_menu = QPushButton(self)
         self.btn_user_menu.setProperty("navBtn", True)
+        self.btn_user_menu.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_user_menu.setCursor(Qt.PointingHandCursor)
         self.btn_user_menu.setMinimumHeight(52)
         self.btn_user_menu.setStyleSheet(
@@ -492,6 +498,10 @@ class _PendingPlayContext:
 class MainWindow(QMainWindow):
     """Ventana principal de escritorio de MOVA con sidebar izquierdo fijo y vistas integradas."""
 
+    _PASSIVE_NAV_PAGES: frozenset[str] = frozenset(
+        {"home", "library", "favs", "configs", "profiles", "stats", "settings"}
+    )
+
     def __init__(
         self,
         calibrations_dir: Path = DEFAULT_CALIBRATIONS_DIR,
@@ -604,6 +614,9 @@ class MainWindow(QMainWindow):
         self._pretest_suggested_version: str = ""
         self._pending_new_version_ctx: Optional[_PendingPlayContext] = None
         self._active_temp_session: Optional[tuple[CalibrationProfile, str, str, str]] = None
+        self._sidebar_auto_collapsed: bool = False
+        self._sidebar_state_before_auto_collapse: Optional[bool] = None
+        self._launching_game: bool = False
 
         self._retroarch_poll_timer = QTimer(self)
         self._retroarch_poll_timer.setInterval(50)
@@ -629,6 +642,10 @@ class MainWindow(QMainWindow):
 
         # Layout raíz: Sidebar izquierdo colapsable (232 px <-> 68 px) + QStackedWidget derecho
         central = QWidget(self)
+        central.setObjectName("centralContainer")
+        central.setStyleSheet(
+            f"QWidget#centralContainer {{ background-color: {COLORS['bg_root']}; }}"
+        )
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -640,6 +657,10 @@ class MainWindow(QMainWindow):
         root.addWidget(self.sidebar)
 
         self.stack = QStackedWidget(central)
+        self.stack.setObjectName("mainStack")
+        self.stack.setStyleSheet(
+            f"QStackedWidget#mainStack {{ background-color: {COLORS['bg_root']}; }}"
+        )
         self.home_view = HomeView(
             score_store=self.score_store,
             library=self.library,
@@ -699,6 +720,9 @@ class MainWindow(QMainWindow):
         root.addWidget(self.stack, stretch=1)
         self.setCentralWidget(central)
 
+        for scroll_area in self.stack.findChildren(QScrollArea):
+            style_scroll_area(scroll_area)
+
         self._wire_signals()
         self.sidebar.set_database_status(self.db_manager.status)
         self.diagnostics_view.set_database_status(self.db_manager.status)
@@ -741,7 +765,10 @@ class MainWindow(QMainWindow):
         )
         self.games_view.open_profiles_requested.connect(lambda: self._navigate("configs"))
         self.games_view.recalibrate_single_requested.connect(self._on_quick_recalibrate_button)
-        self.games_view.sensitivity_changed.connect(self._on_sensitivity_changed)
+        self.games_view.sensitivity_changed.connect(
+            lambda thr: self._on_sensitivity_changed(thr, source="games")
+        )
+        self.games_view.combo_config.currentIndexChanged.connect(self._on_games_combo_changed)
         self.games_view.no_gestures_toggled.connect(self.set_no_gestures_mode)
         self.games_view.config_selected_requested.connect(self._on_profile_activated)
         self.games_view.favorite_toggled.connect(self._on_favorite_toggled)
@@ -756,6 +783,9 @@ class MainWindow(QMainWindow):
         )
         self.retroarch_view.stop_retroarch_requested.connect(self._stop_retroarch_session)
         self.retroarch_view.status_updated.connect(self._on_retroarch_status_updated)
+        self.retroarch_view.sensitivity_changed.connect(
+            lambda thr: self._on_sensitivity_changed(thr, source="retroarch")
+        )
         self.retroarch_view.no_gestures_toggled.connect(self.set_no_gestures_mode)
         self.retroarch_view.favorite_toggled.connect(self._on_favorite_toggled)
 
@@ -793,7 +823,9 @@ class MainWindow(QMainWindow):
         self.pretest_view.approved_finished.connect(self._on_pretest_approved)
         self.pretest_view.cancelled_requested.connect(self._on_pretest_cancelled)
         self.pretest_view.no_gestures_requested.connect(self._on_pretest_no_gestures)
-        self.pretest_view.sensitivity_changed.connect(self._on_sensitivity_changed)
+        self.pretest_view.sensitivity_changed.connect(
+            lambda thr: self._on_sensitivity_changed(thr, source="pretest")
+        )
         self.pretest_view.recalibrate_button_chosen.connect(self._on_pretest_recal_single)
         self.pretest_view.recalibrate_button_new_version_chosen.connect(
             self._on_pretest_recal_new_version
@@ -1001,6 +1033,7 @@ class MainWindow(QMainWindow):
         if self._is_retroarch_running():
             self._stop_retroarch_session()
         self.vision.enter_standby()
+        self._restore_sidebar_after_session(force=True)
 
     def logout_current_user(
         self, confirm: bool = True, prompt_login: bool = True
@@ -1055,7 +1088,7 @@ class MainWindow(QMainWindow):
             return
         reply = QMessageBox.warning(
             self,
-            "Eliminar cuenta (R2.22)",
+            "Eliminar cuenta",
             f"Se eliminarán tu cuenta «{self._active_user.display_name}», sus perfiles y "
             "sus configuraciones guardadas. Esta acción no se puede deshacer.\n\n¿Continuar?",
             QMessageBox.Yes | QMessageBox.No,
@@ -1296,9 +1329,44 @@ class MainWindow(QMainWindow):
             self.set_no_gestures_mode(False)
         self.sidebar.set_active_nav("calibrate")
         self.stack.setCurrentIndex(self._page_indices["calibrate"])
+        self._restore_sidebar_after_session()
         self.calibration_view.start_general_mode(console_id)
 
-    def _navigate(self, key: str, *, keep_camera_active: bool = False) -> None:
+    def _is_in_game_or_pretest(self) -> bool:
+        if self._launching_game:
+            return True
+        in_pretest = self.stack.currentIndex() == self._page_indices["pretest"]
+        in_minigame = self._active_game_window is not None
+        in_retroarch = self._is_retroarch_running()
+        return in_pretest or in_minigame or in_retroarch
+
+    def _collapse_sidebar_for_session(self) -> None:
+        """Colapsa la barra lateral a 68 px recordando su estado previo para restaurarlo al salir."""
+        if not self._sidebar_auto_collapsed:
+            self._sidebar_state_before_auto_collapse = self.sidebar.is_collapsed
+            self._sidebar_auto_collapsed = True
+        if not self.sidebar.is_collapsed:
+            self.sidebar.set_collapsed(True, animate=False)
+
+    def _restore_sidebar_after_session(self, *, force: bool = False) -> None:
+        """Restaura el estado previo de la barra lateral al salir de prueba previa o partida."""
+        if not self._sidebar_auto_collapsed:
+            return
+        if not force and self._is_in_game_or_pretest():
+            return
+        prev = self._sidebar_state_before_auto_collapse
+        self._sidebar_auto_collapsed = False
+        self._sidebar_state_before_auto_collapse = None
+        if prev is not None:
+            self.sidebar.set_collapsed(prev, animate=False)
+
+    def _navigate(
+        self,
+        key: str,
+        *,
+        keep_camera_active: bool = False,
+        keep_sidebar_collapsed: bool = False,
+    ) -> None:
         if key == "consoles":
             key = "home"
         if key not in self._page_indices:
@@ -1335,6 +1403,16 @@ class MainWindow(QMainWindow):
 
         self.sidebar.set_active_nav(key)
         self.stack.setCurrentIndex(self._page_indices[key])
+        if key != "pretest" and not keep_sidebar_collapsed:
+            self._restore_sidebar_after_session()
+
+        if (
+            key in self._PASSIVE_NAV_PAGES
+            and not keep_camera_active
+            and self._active_game_window is None
+            and not self._is_retroarch_running()
+        ):
+            self.vision.release_for_passive_view()
 
         if key in ("configs", "profiles"):
             self.profiles_view.refresh()
@@ -1354,6 +1432,7 @@ class MainWindow(QMainWindow):
         elif key == "games":
             self.games_view.console_bar.set_active_console("prototipo")
             self.games_view.refresh_console_configs()
+            self._on_games_combo_changed()
             self.games_view.refresh_favorites()
             self.games_view.refresh_scores()
             self._refresh_console_general_indicators()
@@ -1518,6 +1597,8 @@ class MainWindow(QMainWindow):
         path: Optional[Path],
         require_pretest: bool = True,
     ) -> None:
+        if path is not None and not profile.is_temporary:
+            profile.sensitivity = load_sensitivity_from_file(path, default=profile.sensitivity)
         self._active_profile = profile
         self._active_profile_path = path
         cid = profile.console.strip().lower()
@@ -1533,6 +1614,8 @@ class MainWindow(QMainWindow):
         self.games_view.update_active_profile(
             profile, pretest_passed_for_load=self._pretest_verified_for_next_launch
         )
+        if cid in CONSOLE_EMULATOR_SPECS and self.retroarch_view.selected_console == cid:
+            self.retroarch_view.set_sensitivity_value(profile.sensitivity)
         self._refresh_console_general_indicators()
 
     def _on_profile_activated(self, profile: CalibrationProfile, path: Path) -> None:
@@ -1633,6 +1716,7 @@ class MainWindow(QMainWindow):
             self.set_no_gestures_mode(False)
         self.sidebar.set_active_nav("calibrate")
         self.stack.setCurrentIndex(self._page_indices["calibrate"])
+        self._restore_sidebar_after_session()
         self.calibration_view.start_full_mode(
             preset_name=preset_name,
             console_id=console_id,
@@ -1649,6 +1733,7 @@ class MainWindow(QMainWindow):
             self.set_no_gestures_mode(False)
         self.sidebar.set_active_nav("calibrate")
         self.stack.setCurrentIndex(self._page_indices["calibrate"])
+        self._restore_sidebar_after_session()
         self.calibration_view.start_temporary_mode(console_id=console_id)
 
     def _on_calibration_cancelled(self) -> None:
@@ -1680,6 +1765,7 @@ class MainWindow(QMainWindow):
             self.set_no_gestures_mode(False)
         self.sidebar.set_active_nav("calibrate")
         self.stack.setCurrentIndex(self._page_indices["calibrate"])
+        self._restore_sidebar_after_session()
         self.calibration_view.start_single_button_mode(
             profile,
             path,
@@ -1701,7 +1787,7 @@ class MainWindow(QMainWindow):
             names = list(CONTROL_PROTOTIPO.button_names)
         btn, ok = QInputDialog.getItem(
             self,
-            "Recalibrar 1 botón (R4.22)",
+            "Recalibrar 1 botón",
             "Elige el botón que deseas recalibrar (los demás quedarán intactos):",
             names,
             0,
@@ -1787,7 +1873,7 @@ class MainWindow(QMainWindow):
         self._navigate("configs")
         QMessageBox.information(
             self,
-            "Botón recalibrado (R4.22)",
+            "Botón recalibrado",
             f"El botón «{button_name}» fue actualizado en la configuración existente (sin duplicados).\n"
             f"Recarga inmediata del clasificador: {reload_ms:.2f} ms.",
         )
@@ -1833,28 +1919,122 @@ class MainWindow(QMainWindow):
         )
         QMessageBox.information(
             self,
-            "Nueva versión guardada (R4.10, R4.22)",
+            "Nueva versión guardada",
             f"Se creó «{new_profile.name}» recalibrando el botón «{button_name}» "
             f"(recarga: {reload_ms:.2f} ms).{game_note}",
         )
 
-    def _on_sensitivity_changed(self, threshold: float) -> None:
-        self.vision.set_sensitivity(threshold)
-        self.games_view.set_sensitivity_value(threshold)
-        self.overlay.set_sensitivity_value(threshold)
-        self.diagnostics_view.set_sensitivity_value(threshold)
-        self.settings_view.set_sensitivity_value(threshold)
-        self.pretest_view.set_sensitivity_value(threshold)
+    @staticmethod
+    def _same_profile_path(a: Optional[Path], b: Optional[Path]) -> bool:
+        if a is None or b is None:
+            return False
+        try:
+            return Path(a).resolve() == Path(b).resolve()
+        except Exception:
+            return str(a) == str(b)
+
+    def _selected_games_profile_pair(self) -> Optional[tuple[Path, CalibrationProfile]]:
+        choice = self.games_view.combo_config.currentData()
         if (
-            self._active_profile is not None
-            and not self._active_profile.is_temporary
-            and self._active_profile_path is not None
-            and self._active_profile_path.exists()
+            isinstance(choice, tuple)
+            and len(choice) == 2
+            and isinstance(choice[1], CalibrationProfile)
+        ):
+            return Path(choice[0]), choice[1]
+        return None
+
+    def _on_games_combo_changed(self, _index: int = -1) -> None:
+        pair = self._selected_games_profile_pair()
+        if pair is None:
+            return
+        fpath, prof = pair
+        sens = load_sensitivity_from_file(fpath, default=prof.sensitivity)
+        prof.sensitivity = sens
+        self.games_view.set_sensitivity_value(sens)
+
+    def _resolve_sensitivity_target(
+        self, source: Optional[str]
+    ) -> tuple[Optional[Path], Optional[CalibrationProfile]]:
+        if source == "games":
+            pair = self._selected_games_profile_pair()
+            if pair is not None:
+                return pair
+        elif source == "retroarch":
+            pair = self.retroarch_view.selected_profile_pair()
+            if pair is not None:
+                return pair
+        elif source == "pretest":
+            if self._pretest_profile is not None:
+                return self._pretest_profile_path, self._pretest_profile
+        return self._active_profile_path, self._active_profile
+
+    def _on_sensitivity_changed(
+        self, threshold: float, source: Optional[str] = None
+    ) -> None:
+        target_path, target_prof = self._resolve_sensitivity_target(source)
+        persisted_val = float(threshold)
+
+        if (
+            target_prof is not None
+            and not target_prof.is_temporary
+            and target_path is not None
+            and Path(target_path).exists()
         ):
             try:
-                update_sensitivity_in_file(self._active_profile_path, threshold)
+                updated_prof = update_sensitivity_in_file(Path(target_path), threshold)
+                persisted_val = updated_prof.sensitivity
+                target_prof.sensitivity = persisted_val
+                self._sync_profile_to_db(updated_prof)
             except Exception:
-                pass
+                target_prof.sensitivity = persisted_val
+        elif target_prof is not None:
+            target_prof.sensitivity = persisted_val
+
+        # Mantener en sincronía las copias en memoria cuando apuntan al mismo archivo
+        if self._active_profile is not None and (
+            target_prof is self._active_profile
+            or self._same_profile_path(target_path, self._active_profile_path)
+            or source is None
+        ):
+            self._active_profile.sensitivity = persisted_val
+            self.vision.set_sensitivity(persisted_val)
+            self.overlay.set_sensitivity_value(persisted_val)
+            self.diagnostics_view.set_sensitivity_value(persisted_val)
+            self.settings_view.set_sensitivity_value(persisted_val)
+        elif source in (None, "pretest"):
+            self.vision.set_sensitivity(persisted_val)
+            self.overlay.set_sensitivity_value(persisted_val)
+            self.diagnostics_view.set_sensitivity_value(persisted_val)
+            self.settings_view.set_sensitivity_value(persisted_val)
+
+        if self._pretest_profile is not None and (
+            target_prof is self._pretest_profile
+            or self._same_profile_path(target_path, self._pretest_profile_path)
+        ):
+            self._pretest_profile.sensitivity = persisted_val
+            self.pretest_view.set_sensitivity_value(persisted_val)
+        elif source is None:
+            self.pretest_view.set_sensitivity_value(persisted_val)
+
+        games_pair = self._selected_games_profile_pair()
+        if games_pair is not None and (
+            target_prof is games_pair[1]
+            or self._same_profile_path(target_path, games_pair[0])
+        ):
+            games_pair[1].sensitivity = persisted_val
+            self.games_view.set_sensitivity_value(persisted_val)
+        elif source is None:
+            self.games_view.set_sensitivity_value(persisted_val)
+
+        ra_pair = self.retroarch_view.selected_profile_pair()
+        if ra_pair is not None and (
+            target_prof is ra_pair[1]
+            or self._same_profile_path(target_path, ra_pair[0])
+        ):
+            ra_pair[1].sensitivity = persisted_val
+            self.retroarch_view.set_sensitivity_value(persisted_val)
+        elif source is None:
+            self.retroarch_view.set_sensitivity_value(persisted_val)
 
     # ------------------------------------------------------------------
     # Botón único inteligente ▶ Jugar (sin diálogos intermedios)
@@ -1909,6 +2089,8 @@ class MainWindow(QMainWindow):
             return
 
         fpath, prof = chosen_pair
+        if not prof.is_temporary and fpath.exists():
+            prof.sensitivity = load_sensitivity_from_file(fpath, default=prof.sensitivity)
         self.library.assign_config_to_game(
             ctx.console_id, ctx.game_id, ctx.game_title, prof.name
         )
@@ -2002,16 +2184,22 @@ class MainWindow(QMainWindow):
 
         # Mostrar Prueba Previa integrada dentro de MainWindow sin ventana modal flotante doble
         self.overlay.force_close()
+        self._collapse_sidebar_for_session()
         self.stack.setCurrentIndex(self._page_indices["pretest"])
-        self.pretest_view.start_session(
-            profile=active_prof,
-            vision=self.vision,
-            counter_store=self.attempt_counters,
-            assigned_games=assigned_games,
-            game_title=ctx.game_title if ctx is not None else "",
-            suggested_version_name=suggested_ver,
-            overlay=self.overlay,
-        )
+        try:
+            self.pretest_view.start_session(
+                profile=active_prof,
+                vision=self.vision,
+                counter_store=self.attempt_counters,
+                assigned_games=assigned_games,
+                game_title=ctx.game_title if ctx is not None else "",
+                suggested_version_name=suggested_ver,
+                overlay=self.overlay,
+            )
+        except Exception:
+            self._navigate(self._pretest_return_page, keep_camera_active=False)
+            self._restore_sidebar_after_session(force=True)
+            raise
         return True
 
     def _on_pretest_approved(self) -> None:
@@ -2031,7 +2219,7 @@ class MainWindow(QMainWindow):
 
         if ctx is not None:
             target_page = "retroarch" if ctx.console_id in CONSOLE_EMULATOR_SPECS else "games"
-            self._navigate(target_page, keep_camera_active=True)
+            self._navigate(target_page, keep_camera_active=True, keep_sidebar_collapsed=True)
             if prof is not None and prof.is_temporary:
                 self._active_temp_session = (
                     prof,
@@ -2045,7 +2233,7 @@ class MainWindow(QMainWindow):
             return
 
         if launch_game_id is not None:
-            self._navigate("games", keep_camera_active=True)
+            self._navigate("games", keep_camera_active=True, keep_sidebar_collapsed=True)
             self._launch_minigame(launch_game_id, with_gestures=True)
             return
 
@@ -2062,6 +2250,7 @@ class MainWindow(QMainWindow):
         self._pretest_keep_camera_on_approve = False
         if self.stack.currentIndex() == self._page_indices["pretest"]:
             self._navigate(return_page, keep_camera_active=keep_alive)
+        self._restore_sidebar_after_session()
         if not keep_alive and self.stack.currentIndex() != self._page_indices["calibrate"]:
             self.vision.enter_standby()
             self.overlay.force_close()
@@ -2076,10 +2265,10 @@ class MainWindow(QMainWindow):
         self.set_no_gestures_mode(True)
         if ctx is not None:
             target_page = "retroarch" if ctx.console_id in CONSOLE_EMULATOR_SPECS else "games"
-            self._navigate(target_page, keep_camera_active=False)
+            self._navigate(target_page, keep_camera_active=False, keep_sidebar_collapsed=True)
             self._launch_context(ctx, with_gestures=False)
         elif launch_game_id is not None:
-            self._navigate("games", keep_camera_active=False)
+            self._navigate("games", keep_camera_active=False, keep_sidebar_collapsed=True)
             self._launch_minigame(launch_game_id, with_gestures=False)
         else:
             self._navigate(return_page, keep_camera_active=False)
@@ -2089,6 +2278,8 @@ class MainWindow(QMainWindow):
         path = self._pretest_profile_path if self._pretest_profile is not None else self._active_profile_path
         if prof is not None:
             self._on_recalibrate_single_button(prof, path, btn, save_as_new_version=False)
+        else:
+            self._navigate(self._pretest_return_page)
 
     def _on_pretest_recal_new_version(self, btn: str) -> None:
         prof = self._pretest_profile or self._active_profile
@@ -2103,6 +2294,8 @@ class MainWindow(QMainWindow):
                 save_as_new_version=True,
                 new_version_name=self._pretest_suggested_version,
             )
+        else:
+            self._navigate(self._pretest_return_page)
 
     def _on_pretest_recal_full(self) -> None:
         prof = self._pretest_profile or self._active_profile
@@ -2114,6 +2307,8 @@ class MainWindow(QMainWindow):
                 existing_path=path,
                 is_general=prof.is_general,
             )
+        else:
+            self._navigate(self._pretest_return_page)
 
     def _on_pretest_choose_other(self) -> None:
         self._current_pretest_ctx = None
@@ -2145,87 +2340,98 @@ class MainWindow(QMainWindow):
     def _launch_minigame(self, game_id: str, with_gestures: bool) -> None:
         desc = next((d for d in MINIGAME_CATALOG if d.id == game_id), None)
         if desc is None:
+            self._restore_sidebar_after_session()
             return
 
-        if self._active_game_window is not None:
-            self._active_game_window.close()
+        self._launching_game = True
+        self._collapse_sidebar_for_session()
+        try:
+            if self._active_game_window is not None:
+                self._active_game_window.close()
 
-        self._active_minigame_id = desc.id
-        self._active_minigame_title = desc.title
-        self._prev_session_active_buttons.clear()
-        prof_name = (
-            self._active_profile.name
-            if with_gestures and self._active_profile is not None
-            else (self.library.get_last_config_for_game("prototipo", desc.id) or "Sin gestos")
-        )
-        self.home_view.record_recent_game(
-            "prototipo", desc.id, desc.title, profile_name=prof_name
-        )
+            self._active_minigame_id = desc.id
+            self._active_minigame_title = desc.title
+            self._prev_session_active_buttons.clear()
+            prof_name = (
+                self._active_profile.name
+                if with_gestures and self._active_profile is not None
+                else (self.library.get_last_config_for_game("prototipo", desc.id) or "Sin gestos")
+            )
+            self.home_view.record_recent_game(
+                "prototipo", desc.id, desc.title, profile_name=prof_name
+            )
 
-        hold_ms = (
-            self._active_profile.hold_confirm_ms
-            if self._active_profile is not None
-            else 600
-        )
-        game = (
-            desc.factory(hold_confirm_ms=hold_ms)
-            if desc.id == "tictactoe"
-            else desc.factory()
-        )
+            hold_ms = (
+                self._active_profile.hold_confirm_ms
+                if self._active_profile is not None
+                else 600
+            )
+            game = (
+                desc.factory(hold_confirm_ms=hold_ms)
+                if desc.id == "tictactoe"
+                else desc.factory()
+            )
 
-        mode = "gestos" if with_gestures else "sin_gestos"
-        score_profile_key = self._active_account.account_id
-        gesture_labels = (
-            self._extract_gesture_labels(self._active_profile)
-            if with_gestures and self._active_profile is not None
-            else None
-        )
+            mode = "gestos" if with_gestures else "sin_gestos"
+            score_profile_key = self._active_account.account_id
+            gesture_labels = (
+                self._extract_gesture_labels(self._active_profile)
+                if with_gestures and self._active_profile is not None
+                else None
+            )
 
-        host = GameHostWindow(
-            game=game,
-            mode=mode,
-            profile_name=score_profile_key,
-            score_store=self.score_store,
-            hold_confirm_ms=hold_ms,
-            on_pause_changed=self.vision.set_game_paused,
-            gesture_labels=gesture_labels,
-            parent=None,
-        )
-        host.game_closed.connect(self._on_game_closed)
-        host.switch_to_no_gestures_requested.connect(lambda: self.set_no_gestures_mode(True))
-        self._active_game_window = host
+            host = GameHostWindow(
+                game=game,
+                mode=mode,
+                profile_name=score_profile_key,
+                score_store=self.score_store,
+                hold_confirm_ms=hold_ms,
+                on_pause_changed=self.vision.set_game_paused,
+                gesture_labels=gesture_labels,
+                parent=None,
+            )
+            host.game_closed.connect(self._on_game_closed)
+            host.switch_to_no_gestures_requested.connect(lambda: self.set_no_gestures_mode(True))
+            self._active_game_window = host
 
-        if with_gestures and self._active_profile is not None:
-            if self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running:
-                self._stop_diagnostics_live_tester(stop_camera=False)
-            if self._activations_monitor_active:
-                self._stop_activations_monitor(stop_camera=False)
-            self._minigame_with_gestures = True
-            self.overlay.reset_position()
-            self.overlay.set_pause_button(CONTROL_PROTOTIPO.pause_button)
-            self.overlay.set_pretest_badge("", recognized=False)
-            self.overlay.set_sensitivity_value(self._active_profile.sensitivity)
-            self.overlay.set_focus_paused(False)
-            self.overlay.locked_for_game = True
-            self.overlay.show()
-            self.vision.set_console_key_map("prototipo")
-            self.vision.manager.set_foreground_guard({os.getpid()})
-            self.vision.set_game_paused(False)
-            self.vision.start(sendinput_enabled=True, recognition_enabled=True)
-            self._minigame_focus_timer.start()
-        else:
-            self._minigame_with_gestures = False
-            self._minigame_focus_timer.stop()
-            self.vision.manager.set_foreground_guard(None)
-            self.overlay.force_close()
-            if self._no_gestures_mode:
-                self.vision.stop_camera(wait_timeout_s=1.5)
+            if with_gestures and self._active_profile is not None:
+                if self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running:
+                    self._stop_diagnostics_live_tester(stop_camera=False)
+                if self._activations_monitor_active:
+                    self._stop_activations_monitor(stop_camera=False)
+                self._minigame_with_gestures = True
+                self.overlay.reset_position()
+                self.overlay.set_pause_button(CONTROL_PROTOTIPO.pause_button)
+                self.overlay.set_pretest_badge("", recognized=False)
+                self.overlay.set_sensitivity_value(self._active_profile.sensitivity)
+                self.overlay.set_focus_paused(False)
+                self.overlay.locked_for_game = True
+                self.overlay.show()
+                self.vision.set_console_key_map("prototipo")
+                self.vision.manager.set_foreground_guard({os.getpid()})
+                self.vision.set_game_paused(False)
+                self.vision.start(sendinput_enabled=True, recognition_enabled=True)
+                self._minigame_focus_timer.start()
             else:
-                self.vision.enter_standby()
+                self._minigame_with_gestures = False
+                self._minigame_focus_timer.stop()
+                self.vision.manager.set_foreground_guard(None)
+                self.overlay.force_close()
+                if self._no_gestures_mode:
+                    self.vision.stop_camera(wait_timeout_s=1.5)
+                else:
+                    self.vision.enter_standby()
 
-        host.show()
-        host.raise_()
-        host.activateWindow()
+            host.show()
+            host.raise_()
+            host.activateWindow()
+        except Exception:
+            self._active_game_window = None
+            self._launching_game = False
+            self._restore_sidebar_after_session()
+            raise
+        finally:
+            self._launching_game = False
 
     def _poll_minigame_focus(self) -> None:
         host = self._active_game_window
@@ -2438,96 +2644,104 @@ class MainWindow(QMainWindow):
         status = self.retroarch_manager.get_status()
         core_path = status.get_core_path(console_id)
         if not status.found or status.exe_path is None or core_path is None:
+            self._restore_sidebar_after_session()
             return
 
-        if self._active_game_window is not None:
-            self._active_game_window.close()
-        if self._is_retroarch_running():
-            self._stop_retroarch_session()
-
-        self._retroarch_session_with_gestures = bool(
-            with_gestures and self._active_profile is not None
-        )
-        self._retroarch_session_title = rom_path.stem
-        self._retroarch_session_console = console_id
-        self._retroarch_session_game_id = f"rom:{rom_path.stem.lower()}"
-        self._retroarch_session_started_mono = time.monotonic()
-        self._retroarch_session_gesture_counts = {}
-        self._prev_session_active_buttons.clear()
-        prof_name = (
-            self._active_profile.name
-            if self._retroarch_session_with_gestures and self._active_profile is not None
-            else (
-                self.library.get_last_config_for_game(
-                    console_id, self._retroarch_session_game_id
-                )
-                or "Sin gestos"
-            )
-        )
-        self.home_view.record_recent_game(
-            console_id,
-            self._retroarch_session_game_id,
-            rom_path.stem,
-            profile_name=prof_name,
-        )
-
-        launcher = RetroArchLauncher(
-            sink=self.vision.sink,
-            on_release_all=self.vision.release_all_inputs,
-            on_focus_changed=self._on_retroarch_focus_changed,
-            on_exit=self._on_retroarch_exited,
-        )
-        self._retroarch_launcher = launcher
-
+        self._launching_game = True
+        self._collapse_sidebar_for_session()
         try:
-            launch_st = launcher.launch(
-                retroarch_exe=status.exe_path,
-                core_path=core_path,
-                rom_path=rom_path,
-                console_id=console_id,
-                sync_config=True,
-            )
-        except Exception as exc:
-            self._retroarch_launcher = None
-            self._retroarch_session_started_mono = None
-            self._retroarch_session_gesture_counts.clear()
-            QMessageBox.critical(self, "Error al iniciar RetroArch", str(exc))
-            return
+            if self._active_game_window is not None:
+                self._active_game_window.close()
+            if self._is_retroarch_running():
+                self._stop_retroarch_session()
 
-        if self._retroarch_session_with_gestures and self._active_profile is not None:
-            if self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running:
-                self._stop_diagnostics_live_tester(stop_camera=False)
-            if self._activations_monitor_active:
-                self._stop_activations_monitor(stop_camera=False)
-            ctrl = get_controller_profile(console_id)
-            self.vision.set_console_key_map(console_id)
-            if launcher.pid is not None:
-                self.vision.manager.set_foreground_guard({launcher.pid})
-            self.vision.set_game_paused(False)
-
-            self.overlay.reset_position()
-            self.overlay.set_pause_button(ctrl.pause_button)
-            self.overlay.set_pretest_badge("", recognized=False)
-            self.overlay.set_sensitivity_value(self._active_profile.sensitivity)
-            self.overlay.set_focus_paused(not launch_st.has_focus)
-            self.overlay.locked_for_game = True
-            self.overlay.show()
-            self.overlay.raise_()
-            self.vision.start(
-                sendinput_enabled=launch_st.has_focus,
-                recognition_enabled=True,
+            self._retroarch_session_with_gestures = bool(
+                with_gestures and self._active_profile is not None
             )
-        else:
-            self.overlay.force_close()
-            if self._no_gestures_mode:
-                self.vision.stop_camera(wait_timeout_s=1.5)
+            self._retroarch_session_title = rom_path.stem
+            self._retroarch_session_console = console_id
+            self._retroarch_session_game_id = f"rom:{rom_path.stem.lower()}"
+            self._retroarch_session_started_mono = time.monotonic()
+            self._retroarch_session_gesture_counts = {}
+            self._prev_session_active_buttons.clear()
+            prof_name = (
+                self._active_profile.name
+                if self._retroarch_session_with_gestures and self._active_profile is not None
+                else (
+                    self.library.get_last_config_for_game(
+                        console_id, self._retroarch_session_game_id
+                    )
+                    or "Sin gestos"
+                )
+            )
+            self.home_view.record_recent_game(
+                console_id,
+                self._retroarch_session_game_id,
+                rom_path.stem,
+                profile_name=prof_name,
+            )
+
+            launcher = RetroArchLauncher(
+                sink=self.vision.sink,
+                on_release_all=self.vision.release_all_inputs,
+                on_focus_changed=self._on_retroarch_focus_changed,
+                on_exit=self._on_retroarch_exited,
+            )
+            self._retroarch_launcher = launcher
+
+            try:
+                launch_st = launcher.launch(
+                    retroarch_exe=status.exe_path,
+                    core_path=core_path,
+                    rom_path=rom_path,
+                    console_id=console_id,
+                    sync_config=True,
+                )
+            except Exception as exc:
+                self._retroarch_launcher = None
+                self._retroarch_session_started_mono = None
+                self._retroarch_session_gesture_counts.clear()
+                self._launching_game = False
+                self._restore_sidebar_after_session()
+                QMessageBox.critical(self, "Error al iniciar RetroArch", str(exc))
+                return
+
+            if self._retroarch_session_with_gestures and self._active_profile is not None:
+                if self._diagnostics_tester_active or self.diagnostics_view.is_live_tester_running:
+                    self._stop_diagnostics_live_tester(stop_camera=False)
+                if self._activations_monitor_active:
+                    self._stop_activations_monitor(stop_camera=False)
+                ctrl = get_controller_profile(console_id)
+                self.vision.set_console_key_map(console_id)
+                if launcher.pid is not None:
+                    self.vision.manager.set_foreground_guard({launcher.pid})
+                self.vision.set_game_paused(False)
+
+                self.overlay.reset_position()
+                self.overlay.set_pause_button(ctrl.pause_button)
+                self.overlay.set_pretest_badge("", recognized=False)
+                self.overlay.set_sensitivity_value(self._active_profile.sensitivity)
+                self.overlay.set_focus_paused(not launch_st.has_focus)
+                self.overlay.locked_for_game = True
+                self.overlay.show()
+                self.overlay.raise_()
+                self.vision.start(
+                    sendinput_enabled=launch_st.has_focus,
+                    recognition_enabled=True,
+                )
             else:
-                self.vision.enter_standby()
+                self.overlay.force_close()
+                if self._no_gestures_mode:
+                    self.vision.stop_camera(wait_timeout_s=1.5)
+                else:
+                    self.vision.enter_standby()
 
-        self.retroarch_view.set_session_state(
-            True, has_focus=launch_st.has_focus, title=self._retroarch_session_title
-        )
-        self._retroarch_poll_timer.start()
+            self.retroarch_view.set_session_state(
+                True, has_focus=launch_st.has_focus, title=self._retroarch_session_title
+            )
+            self._retroarch_poll_timer.start()
+        finally:
+            self._launching_game = False
 
     def _poll_retroarch_session(self) -> None:
         if self._retroarch_launcher is None:
@@ -2556,16 +2770,18 @@ class MainWindow(QMainWindow):
         self._retroarch_poll_timer.stop()
         if self._retroarch_launcher is not None:
             self._retroarch_launcher.stop()
+        if not self._is_retroarch_running():
+            self._restore_sidebar_after_session()
 
     def _on_retroarch_exited(self, _return_code: Optional[int]) -> None:
         self._retroarch_poll_timer.stop()
         with_gestures = self._retroarch_session_with_gestures
         console_id = self._retroarch_session_console
         title = self._retroarch_session_title
-        elapsed_s = (
+        elapsed_s: Optional[float] = (
             round(max(0.0, time.monotonic() - self._retroarch_session_started_mono), 2)
             if self._retroarch_session_started_mono is not None
-            else 0.0
+            else None
         )
         gesture_counts = dict(self._retroarch_session_gesture_counts)
 
@@ -2578,8 +2794,11 @@ class MainWindow(QMainWindow):
         self._pretest_verified_for_next_launch = False
 
         self.vision.manager.set_foreground_guard(None)
-        self.vision.enter_standby()
+        self.vision.enter_standby(
+            release_camera=(self._current_page_key() in self._PASSIVE_NAV_PAGES)
+        )
         self.overlay.force_close()
+        self._restore_sidebar_after_session()
 
         if console_id and title:
             self.score_store.record_session(
@@ -2633,8 +2852,11 @@ class MainWindow(QMainWindow):
         self._last_live_state = None
         self._pretest_verified_for_next_launch = False
         self.vision.manager.set_foreground_guard(None)
-        self.vision.enter_standby()
+        self.vision.enter_standby(
+            release_camera=(self._current_page_key() in self._PASSIVE_NAV_PAGES)
+        )
         self.overlay.force_close()
+        self._restore_sidebar_after_session()
         if _score_key:
             try:
                 self.repository.record_game_score(
@@ -2766,6 +2988,7 @@ class MainWindow(QMainWindow):
             self._active_game_window.close()
         self.calibration_view.deactivate()
         self.pretest_view.deactivate()
+        self._restore_sidebar_after_session(force=True)
         self.vision.stop_camera(wait_timeout_s=1.5)
         self.overlay.force_close()
         if self._owns_db_manager:

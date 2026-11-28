@@ -32,9 +32,23 @@ from .features import FEATURE_DIM
 from .neutral import NeutralReference
 
 DEFAULT_CALIBRATIONS_DIR = get_calibrations_dir()
+DEFAULT_SENSITIVITY: float = 0.55
+MIN_SENSITIVITY: float = 0.15
+MAX_SENSITIVITY: float = 0.95
 _RESERVED_META_FILES = frozenset(
     {"library_state.json", "attempt_counters.json", "accounts.json"}
 )
+
+
+def normalize_sensitivity(sensitivity: float, default: float = DEFAULT_SENSITIVITY) -> float:
+    """Acota y normaliza el umbral de sensibilidad por configuración (`0.15`..`0.95`)."""
+    try:
+        val = float(sensitivity)
+        if not math.isfinite(val):
+            val = float(default)
+    except (TypeError, ValueError):
+        val = float(default)
+    return round(max(MIN_SENSITIVITY, min(MAX_SENSITIVITY, val)), 3)
 
 
 def align_raw_sample_to_base_neutral(
@@ -145,7 +159,7 @@ class CalibrationProfile:
             console=str(data["console"]),
             is_general=bool(data.get("is_general", False)),
             is_temporary=False,
-            sensitivity=float(data.get("sensitivity", 0.55)),
+            sensitivity=normalize_sensitivity(data.get("sensitivity", DEFAULT_SENSITIVITY)),
             deadzone_radius=float(data.get("deadzone_radius", 0.55)),
             debounce_frames=int(data.get("debounce_frames", 3)),
             hold_confirm_ms=int(data.get("hold_confirm_ms", 600)),
@@ -456,15 +470,35 @@ def update_button_label_in_file(
     return CalibrationProfile.from_dict(raw_data)
 
 
+def load_sensitivity_from_file(
+    path: Optional[Path], default: float = DEFAULT_SENSITIVITY
+) -> float:
+    """Lee la sensibilidad persistida en un archivo de configuración como fuente única de verdad."""
+    fallback = normalize_sensitivity(default)
+    if path is None:
+        return fallback
+    target = Path(path)
+    if not target.exists():
+        return fallback
+    try:
+        with target.open("r", encoding="utf-8") as fh:
+            raw_data = json.load(fh)
+        if isinstance(raw_data, dict) and "sensitivity" in raw_data:
+            return normalize_sensitivity(raw_data["sensitivity"], default=fallback)
+    except Exception:
+        pass
+    return fallback
+
+
 def update_sensitivity_in_file(
     path: Path, sensitivity: float
 ) -> CalibrationProfile:
     """Actualiza la sensibilidad general de una configuración (R6.13)."""
-    clamped = max(0.15, min(0.95, float(sensitivity)))
+    clamped = normalize_sensitivity(sensitivity)
     target = Path(path)
     with target.open("r", encoding="utf-8") as fh:
         raw_data = json.load(fh)
-    raw_data["sensitivity"] = round(clamped, 3)
+    raw_data["sensitivity"] = clamped
     _atomic_write_json(target, raw_data)
     return CalibrationProfile.from_dict(raw_data)
 

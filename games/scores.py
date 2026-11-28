@@ -55,13 +55,18 @@ class ScoreStore:
         score: int,
         mode: str = "gestos",
         profile_name: str = "default",
-        duration_s: float = 0.0,
+        duration_s: Optional[float] = None,
         gesture_counts: Optional[Mapping[str, int]] = None,
         played_at: Optional[str] = None,
     ) -> int:
         """Registra puntaje, modo, duración real (`duration_s`), gestos y `played_at` ISO."""
         normalized_mode = "sin_gestos" if mode == "sin_gestos" else "gestos"
-        clean_duration = round(max(0.0, float(duration_s or 0.0)), 2)
+        has_duration = duration_s is not None
+        clean_duration: Optional[float] = None
+        if has_duration:
+            raw_dur = max(0.0, float(duration_s or 0.0))
+            clean_duration = round(raw_dur, 2) if raw_dur >= 0.01 else round(raw_dur, 4)
+
         clean_gestures: dict[str, int] = {}
         if isinstance(gesture_counts, Mapping):
             for raw_label, raw_count in gesture_counts.items():
@@ -89,10 +94,12 @@ class ScoreStore:
         key_count = f"sessions_{normalized_mode}"
         entry[key_count] = int(entry.get(key_count, 0)) + 1
 
-        prev_duration = float(
-            entry.get("duration_s", entry.get("play_time_seconds", 0.0)) or 0.0
-        )
-        entry["duration_s"] = round(max(0.0, prev_duration) + clean_duration, 2)
+        # Mantener compatibilidad con registros antiguos sin `duration_s`:
+        # solo acumular/escribir duración cuando haya una duración real positiva.
+        if clean_duration is not None and clean_duration > 0.0:
+            raw_prev = entry.get("duration_s", entry.get("play_time_seconds"))
+            prev_duration = float(raw_prev) if isinstance(raw_prev, (int, float)) and raw_prev > 0 else 0.0
+            entry["duration_s"] = round(prev_duration + clean_duration, 2)
 
         prev_gestures_raw = entry.get("gesture_counts")
         merged_gestures: dict[str, int] = {}
@@ -117,17 +124,17 @@ class ScoreStore:
         if not isinstance(history, list):
             history = []
             data["history"] = history
-        history.append(
-            {
-                "profile_name": profile_name,
-                "game_key": score_key,
-                "score": int(score),
-                "mode": normalized_mode,
-                "duration_s": clean_duration,
-                "gesture_counts": clean_gestures,
-                "played_at": iso_ts,
-            }
-        )
+        hist_item: dict[str, Any] = {
+            "profile_name": profile_name,
+            "game_key": score_key,
+            "score": int(score),
+            "mode": normalized_mode,
+            "gesture_counts": clean_gestures,
+            "played_at": iso_ts,
+        }
+        if clean_duration is not None and clean_duration > 0.0:
+            hist_item["duration_s"] = clean_duration
+        history.append(hist_item)
         if len(history) > 500:
             del history[:-500]
 

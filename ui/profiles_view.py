@@ -52,8 +52,10 @@ from recognition.storage import (
 from ui.theme.layout import (
     COLORS,
     CONSOLE_DISPLAY_TITLES,
+    LAYOUT,
     SVG_ICONS,
     render_svg_icon,
+    style_scroll_area,
     tag_stylesheet,
 )
 from ui.widgets.avatar_wireframe import AvatarWireframeWidget
@@ -113,16 +115,22 @@ class ProfilesView(QWidget):
         scroll.setWidgetResizable(True)
         content = QWidget(scroll)
         root = QVBoxLayout(content)
-        root.setContentsMargins(32, 28, 32, 32)
+        root.setContentsMargins(
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_y,
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_x,
+        )
         root.setSpacing(14)
 
         center_row = QHBoxLayout()
         center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.setSpacing(0)
         center_row.addStretch(1)
 
         container = QWidget(content)
         self._container = container
-        container.setMaximumWidth(1120)
+        container.setMaximumWidth(LAYOUT.page_max_width)
         container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         cv = QVBoxLayout(container)
         cv.setContentsMargins(0, 0, 0, 0)
@@ -169,6 +177,7 @@ class ProfilesView(QWidget):
         root.addStretch(1)
 
         scroll.setWidget(content)
+        style_scroll_area(scroll, content)
         outer.addWidget(scroll)
 
     def refresh(self) -> None:
@@ -273,33 +282,17 @@ class ProfilesView(QWidget):
             combo = QComboBox(sec)
             combo.setMinimumWidth(230)
             selected_idx = 0
-            active_name = ""
             for idx, (fpath, prof, compat) in enumerate(entries):
                 suffix = " [GENERAL]" if prof.is_general else ""
                 combo.addItem(f"{prof.name}{suffix}", (fpath, prof, compat))
                 if self._is_entry_active(fpath, cid):
                     selected_idx = idx
-                    active_name = prof.name
-            if not active_name and entries:
-                active_name = entries[0][1].name
             combo.setCurrentIndex(selected_idx)
             combo.currentIndexChanged.connect(
                 lambda i, cb=combo, c=cid: self._on_console_active_changed(c, cb, i)
             )
             self._console_combos[cid] = combo
             sel_row.addWidget(combo)
-
-            badge_active = QLabel(f"●  {active_name}", sec)
-            badge_active.setStyleSheet(tag_stylesheet("ok"))
-            sel_row.addWidget(badge_active)
-
-            btn_new_con = QPushButton("+ Nueva configuración", sec)
-            btn_new_con.setProperty("variant", "ghost")
-            btn_new_con.setCursor(Qt.PointingHandCursor)
-            btn_new_con.clicked.connect(
-                lambda _chk, c=cid: self.recalibrate_full_requested.emit("", c, None)
-            )
-            sel_row.addWidget(btn_new_con)
             sel_row.addStretch()
             sv.addLayout(sel_row)
 
@@ -380,20 +373,33 @@ class ProfilesView(QWidget):
 
         if is_active:
             b_act = QLabel("ACTIVA", header_row_w)
+            b_act.setFixedHeight(26)
+            b_act.setAlignment(Qt.AlignCenter)
+            b_act.setFocusPolicy(Qt.NoFocus)
             b_act.setStyleSheet(tag_stylesheet("ok"))
             top.addWidget(b_act)
 
         if prof.is_general:
             b_gen = QLabel("GENERAL", header_row_w)
+            b_gen.setFixedHeight(26)
+            b_gen.setAlignment(Qt.AlignCenter)
+            b_gen.setFocusPolicy(Qt.NoFocus)
             b_gen.setStyleSheet(tag_stylesheet("ac"))
             top.addWidget(b_gen)
 
         if not compat:
             b_inc = QLabel("Requiere recalibrar", header_row_w)
+            b_inc.setFixedHeight(26)
+            b_inc.setAlignment(Qt.AlignCenter)
+            b_inc.setFocusPolicy(Qt.NoFocus)
             b_inc.setStyleSheet(tag_stylesheet("no"))
+            b_inc.setToolTip("Calibrada con una versión anterior; recalibra para activar")
             top.addWidget(b_inc)
 
         b_cnt = QLabel(f"{calibrated_count}/{total_btns} botones", header_row_w)
+        b_cnt.setFixedHeight(26)
+        b_cnt.setAlignment(Qt.AlignCenter)
+        b_cnt.setFocusPolicy(Qt.NoFocus)
         b_cnt.setStyleSheet(tag_stylesheet("mu"))
         top.addWidget(b_cnt)
 
@@ -403,6 +409,9 @@ class ProfilesView(QWidget):
                 f"{len(assigned)} juego{'s' if len(assigned) != 1 else ''}",
                 header_row_w,
             )
+            b_games.setFixedHeight(26)
+            b_games.setAlignment(Qt.AlignCenter)
+            b_games.setFocusPolicy(Qt.NoFocus)
             b_games.setStyleSheet(tag_stylesheet("mu"))
             b_games.setToolTip("Juegos asociados:\n• " + "\n• ".join(assigned))
             top.addWidget(b_games)
@@ -411,8 +420,10 @@ class ProfilesView(QWidget):
 
         # Acciones principales: Usar / Recalibrar todo / Más ▾
         btn_use = QPushButton("En uso" if is_active else "Usar", header_row_w)
-        btn_use.setProperty("variant", "ghost" if is_active else "primary")
+        btn_use.setProperty("variant", "primary" if ((not is_active) and compat) else "ghost")
         btn_use.setEnabled((not is_active) and compat)
+        if not compat:
+            btn_use.setToolTip("Calibrada con una versión anterior; recalibra para activar")
         btn_use.setCursor(Qt.PointingHandCursor)
         btn_use.setMinimumHeight(40)
         btn_use.clicked.connect(
@@ -423,7 +434,7 @@ class ProfilesView(QWidget):
         top.addWidget(btn_use)
 
         btn_full = QPushButton("Recalibrar todo", header_row_w)
-        btn_full.setProperty("variant", "ghost")
+        btn_full.setProperty("variant", "primary" if not compat else "ghost")
         btn_full.setCursor(Qt.PointingHandCursor)
         btn_full.setMinimumHeight(40)
         btn_full.clicked.connect(
@@ -433,6 +444,7 @@ class ProfilesView(QWidget):
 
         btn_more = QPushButton("Más ▾", header_row_w)
         btn_more.setProperty("variant", "ghost")
+        btn_more.setProperty("hideMenuIndicator", True)
         btn_more.setCursor(Qt.PointingHandCursor)
         btn_more.setMinimumHeight(40)
         more_menu = QMenu(btn_more)
@@ -559,14 +571,15 @@ class ProfilesView(QWidget):
             rb.setEnabled(compat)
             rb.setCursor(Qt.PointingHandCursor)
             rb.setMinimumHeight(38)
-            rb.setToolTip(f"Recalibrar únicamente «{btn.name}» (8 muestras × 2 s, R4.22)")
+            rb.setToolTip(f"Recalibrar únicamente «{btn.name}» (8 muestras × 2 s)")
             rb.setStyleSheet(
                 f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
                 f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
                 "border-radius: 9px; padding: 6px 14px; font-size: 13px; font-weight: 600; "
                 "min-height: 38px; } "
                 f"QPushButton:hover {{ border-color: {COLORS['accent']}; color: {COLORS['accent']}; }} "
-                f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+                f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }} "
+                "QPushButton:disabled { background-color: #1E222D; border: 1px solid #2A2F3A; color: #6B7280; }"
             )
             rb.clicked.connect(
                 lambda _chk, p=fpath, pr=prof, bn=btn.name: self._on_recal_one(p, pr, bn)
@@ -639,7 +652,7 @@ class ProfilesView(QWidget):
             return "all"
         games_bullet = "\n".join(f"• {g}" for g in assigned)
         box = QMessageBox(self)
-        box.setWindowTitle("Alcance de la modificación (R4.10, R4.11)")
+        box.setWindowTitle("Alcance de la modificación")
         box.setIcon(QMessageBox.Question)
         box.setText(
             f"La configuración «{prof.name}» está asignada a {len(assigned)} juego(s):\n{games_bullet}"
@@ -667,7 +680,7 @@ class ProfilesView(QWidget):
         if scope == "new":
             new_name, ok = QInputDialog.getText(
                 self,
-                "Nombre para la configuración independiente (R4.10)",
+                "Nombre para la configuración independiente",
                 "Nuevo nombre único en esta consola:",
                 text=f"{prof.name}_variante",
             )
@@ -712,7 +725,7 @@ class ProfilesView(QWidget):
         new_lbl, ok2 = QInputDialog.getText(
             self,
             f"Editar etiqueta — {btn_name}",
-            "Etiqueta recordatoria (B5.3, máx. 30 caracteres, sin símbolos):",
+            "Etiqueta recordatoria (máx. 30 caracteres, sin símbolos):",
             text=cur,
         )
         if not ok2:
@@ -749,14 +762,14 @@ class ProfilesView(QWidget):
             games_text = "\n".join(f"• {g}" for g in affected)
             warn_body = (
                 f"¿Seguro que deseas eliminar «{prof.name}»?\n\n"
-                f"{len(affected)} juego(s) quedarán sin configuración asignada (R4.13, R4.14):\n"
+                f"{len(affected)} juego(s) quedarán sin configuración asignada:\n"
                 f"{games_text}\n\nAl volver a iniciarlos, MOVA pedirá seleccionar o crear otra."
             )
         else:
             warn_body = f"¿Seguro que deseas eliminar la configuración «{prof.name}»?"
         reply = QMessageBox.warning(
             self,
-            "Confirmar eliminación (R4.13)",
+            "Confirmar eliminación",
             warn_body,
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,

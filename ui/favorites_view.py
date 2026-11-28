@@ -8,8 +8,10 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -18,7 +20,12 @@ from catalog.catalogo import ALL_CONSOLE_IDS, get_console_catalog
 from emulator.retroarch import RETRO_CONSOLE_IDS, RomEntry
 from games import MINIGAME_CATALOG
 from recognition.library import ConfigurationLibrary
-from ui.theme.layout import CONSOLE_DISPLAY_TITLES
+from ui.theme.layout import (
+    CONSOLE_DISPLAY_TITLES,
+    LAYOUT,
+    format_rom_title,
+    style_scroll_area,
+)
 from ui.widgets.console_card import GameCoverCard
 
 
@@ -46,25 +53,48 @@ class FavoritesView(QWidget):
         scroll.setWidgetResizable(True)
         content = QWidget(scroll)
         root = QVBoxLayout(content)
-        root.setContentsMargins(32, 28, 32, 32)
+        root.setContentsMargins(
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_y,
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_x,
+        )
         root.setSpacing(14)
 
-        lbl_h = QLabel("Favoritos", content)
+        center_row = QHBoxLayout()
+        center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.setSpacing(0)
+        center_row.addStretch(1)
+
+        container = QWidget(content)
+        self._container = container
+        container.setMaximumWidth(LAYOUT.page_max_width)
+        container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        cv = QVBoxLayout(container)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(14)
+
+        lbl_h = QLabel("Favoritos", container)
         lbl_h.setProperty("role", "hero")
-        root.addWidget(lbl_h)
+        cv.addWidget(lbl_h)
 
-        self.lbl_empty = QLabel("Marca juegos con ♡ para tenerlos aquí.", content)
+        self.lbl_empty = QLabel("Marca juegos con ♡ para tenerlos aquí.", container)
         self.lbl_empty.setProperty("role", "subtitle")
-        root.addWidget(self.lbl_empty)
+        cv.addWidget(self.lbl_empty)
 
-        self._grid_host = QWidget(content)
+        self._grid_host = QWidget(container)
         self._grid = QGridLayout(self._grid_host)
         self._grid.setContentsMargins(0, 0, 0, 0)
         self._grid.setSpacing(14)
-        root.addWidget(self._grid_host)
+        cv.addWidget(self._grid_host)
+
+        center_row.addWidget(container, stretch=1000)
+        center_row.addStretch(1)
+        root.addLayout(center_row)
         root.addStretch(1)
 
         scroll.setWidget(content)
+        style_scroll_area(scroll, content)
         outer.addWidget(scroll)
         self.refresh()
 
@@ -90,13 +120,13 @@ class FavoritesView(QWidget):
         else:
             for rom in self._roms_by_console.get(console_id, []):
                 if f"rom:{rom.title.lower()}" == game_id:
-                    return rom.title
+                    return format_rom_title(rom.title)
             for entry in get_console_catalog(console_id):
                 if entry.id == game_id:
                     return entry.title
         if game_id.startswith("rom:"):
-            return game_id[4:].title()
-        return game_id
+            return format_rom_title(game_id[4:])
+        return format_rom_title(game_id) if console_id != "prototipo" else game_id
 
     def refresh(self) -> None:
         while self._grid.count():

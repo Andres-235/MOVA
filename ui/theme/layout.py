@@ -12,7 +12,7 @@ import numpy as np
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QWidget
 
 APP_LOGO_PATH: Path = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
 
@@ -39,6 +39,9 @@ class LayoutMetrics:
     min_height: int = 680
     sidebar_width: int = 232
     sidebar_collapsed_width: int = 68
+    page_max_width: int = 1240
+    page_margin_x: int = 32
+    page_margin_y: int = 28
     overlay_width: int = 296
     overlay_height: int = 292
     overlay_cam_width: int = 280
@@ -355,6 +358,10 @@ QMainWindow, QDialog {{
     font-size: 15px;
 }}
 
+QWidget#centralContainer, QStackedWidget#mainStack {{
+    background-color: {COLORS["bg_root"]};
+}}
+
 QWidget {{
     color: {COLORS["text_primary"]};
     font-family: "Segoe UI", "Inter", Arial, sans-serif;
@@ -435,9 +442,15 @@ QPushButton:focus {{
 }}
 
 QPushButton:disabled {{
-    background-color: {COLORS["bg_surface"]};
-    color: #555E70;
-    border-color: {COLORS["border"]};
+    background-color: #1E222D;
+    border: 1px solid #2A2F3A;
+    color: #6B7280;
+}}
+
+QPushButton[hideMenuIndicator="true"]::menu-indicator {{
+    image: none;
+    width: 0px;
+    height: 0px;
 }}
 
 QPushButton[navBtn="true"], QPushButton[actionBtn="true"] {{
@@ -463,9 +476,9 @@ QPushButton[variant="primary"]:focus {{
 }}
 
 QPushButton[variant="primary"]:disabled {{
-    background-color: #1B2D45;
-    color: #6B7D96;
-    border-color: #1B2D45;
+    background-color: #1E222D;
+    border: 1px solid #2A2F3A;
+    color: #6B7280;
 }}
 
 QPushButton[variant="ghost"] {{
@@ -551,6 +564,16 @@ QPushButton[variant="warning"] {{
 
 QPushButton[variant="warning"]:hover {{
     background-color: rgba(255, 159, 10, 0.28);
+}}
+
+QPushButton[variant="ghost"]:disabled,
+QPushButton[variant="success"]:disabled,
+QPushButton[variant="danger"]:disabled,
+QPushButton[variant="dangerSolid"]:disabled,
+QPushButton[variant="warning"]:disabled {{
+    background-color: #1E222D;
+    border: 1px solid #2A2F3A;
+    color: #6B7280;
 }}
 
 QLineEdit, QComboBox {{
@@ -653,6 +676,11 @@ QProgressBar::chunk {{
     border-radius: 6px;
 }}
 
+QSlider {{
+    min-height: 26px;
+    background: transparent;
+}}
+
 QSlider::groove:horizontal {{
     border: none;
     height: 6px;
@@ -668,8 +696,8 @@ QSlider::sub-page:horizontal {{
 QSlider::handle:horizontal {{
     background: {COLORS["accent"]};
     border: 2px solid #FFFFFF;
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
     margin: -7px 0;
     border-radius: 10px;
 }}
@@ -707,7 +735,16 @@ QMenu::separator {{
 
 QScrollArea {{
     border: none;
-    background: transparent;
+    background-color: {COLORS["bg_root"]};
+}}
+
+QScrollArea > QWidget#qt_scrollarea_viewport {{
+    background-color: {COLORS["bg_root"]};
+    border: none;
+}}
+
+QWidget[scrollContent="true"] {{
+    background-color: {COLORS["bg_root"]};
 }}
 
 QScrollBar:vertical {{
@@ -792,8 +829,36 @@ QToolTip {{
 """
 
 
+def style_scroll_area(scroll: QScrollArea, content: Optional[QWidget] = None) -> None:
+    """Aplica el fondo raíz `#0F1117` al `QScrollArea`, su `viewport()` y su contenedor."""
+    scroll.setFrameShape(QFrame.NoFrame)
+    scroll.setStyleSheet(
+        f"QScrollArea {{ border: none; background-color: {COLORS['bg_root']}; }}"
+    )
+    vp = scroll.viewport()
+    if vp is not None:
+        vp_name = vp.objectName() or "qt_scrollarea_viewport"
+        vp.setObjectName(vp_name)
+        vp.setStyleSheet(
+            f"QWidget#{vp_name} {{ background-color: {COLORS['bg_root']}; border: none; }}"
+        )
+    target = content if content is not None else scroll.widget()
+    if (
+        target is not None
+        and not target.styleSheet()
+        and not target.property("panel")
+        and not target.property("card")
+    ):
+        target.setProperty("scrollContent", True)
+        c_name = target.objectName() or "scrollContent"
+        target.setObjectName(c_name)
+        target.setStyleSheet(
+            f"QWidget#{c_name} {{ background-color: {COLORS['bg_root']}; }}"
+        )
+
+
 def tag_stylesheet(kind: str) -> str:
-    """Devuelve estilos de píldora de estado (`ok`, `no`, `in`, `ac`, `mu`)."""
+    """Devuelve estilos de chip informativo no clicable (`ok`, `no`, `in`, `ac`, `mu`)."""
     palette = {
         "ok": ("rgba(48, 209, 88, 0.16)", COLORS["success"]),
         "no": ("rgba(255, 159, 10, 0.16)", COLORS["warning"]),
@@ -804,7 +869,8 @@ def tag_stylesheet(kind: str) -> str:
     bg, fg = palette.get(kind, palette["mu"])
     return (
         f"background-color: {bg}; color: {fg}; border: none; "
-        "border-radius: 99px; padding: 3px 9px; font-size: 11px; font-weight: 700;"
+        "border-radius: 12px; padding: 0px 10px; "
+        "min-height: 24px; max-height: 26px; font-size: 13px; font-weight: 600;"
     )
 
 
@@ -909,10 +975,11 @@ def bgr_frame_to_qpixmap(
         if landmarks is not None
         else frame_bgr
     )
-    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    h, w, ch = rgb.shape
-    bytes_per_line = ch * w
-    qimg = QImage(rgb.data, w, h, bytes_per_line, QImage.Format_RGB888).copy()
+    rgb = np.ascontiguousarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    h, w, _ch = rgb.shape
+    bytes_per_line = int(rgb.strides[0])
+    image = QImage(rgb.data, w, h, bytes_per_line, QImage.Format_RGB888)
+    qimg = image.copy()
     pix = QPixmap.fromImage(qimg)
     if target_size is not None:
         tw, th = target_size

@@ -8,11 +8,12 @@ modal flotante doble. Mantiene el alias `PreTestDialog = PreTestView` y métodos
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Optional, Sequence
 
 import numpy as np
-from PySide6.QtCore import QEventLoop, Qt, QTimer, Signal
+from PySide6.QtCore import QEventLoop, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QFrame,
@@ -31,7 +32,7 @@ from catalog.consolas import CONTROL_PROTOTIPO, get_controller_profile
 from input.manager import ActionState
 from recognition.interfaces import FaceObservation
 from recognition.neutral import check_neutral_compatibility
-from recognition.storage import CalibrationProfile
+from recognition.storage import CalibrationProfile, load_sensitivity_from_file
 from ui.floating_overlay import FloatingCameraOverlay
 from ui.pretest.controller import (
     AttemptCounterStore,
@@ -41,9 +42,48 @@ from ui.pretest.controller import (
     PreTestPhase,
     PreTestStatus,
 )
-from ui.theme.layout import COLORS, bgr_frame_to_qpixmap
+from ui.theme.layout import (
+    COLORS,
+    LAYOUT,
+    bgr_frame_to_qpixmap,
+    style_scroll_area,
+    tag_stylesheet,
+)
 from ui.vision_service import VisionService
 from ui.widgets.avatar_wireframe import AvatarWireframeWidget
+
+_RULE_CODE_RE = re.compile(
+    r"\s*\(\s*[A-Z]{1,2}\d+(?:\.\d+)?(?:\s*[,;/–-]\s*[A-Z]{0,2}\d+(?:\.\d+)?)*\s*\)"
+)
+
+
+def _clean_status_message(message: str) -> str:
+    """Elimina códigos internos de reglas (p. ej. `(B7.3)`) de textos visibles."""
+    cleaned = _RULE_CODE_RE.sub("", str(message or ""))
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
+class _AspectCameraLabel(QLabel):
+    """Visor de cámara 4:3 compacto sin bandas negras excesivas."""
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self.setAlignment(Qt.AlignCenter)
+        self.setWordWrap(True)
+        self.setMinimumSize(320, 240)
+        self.setMaximumHeight(315)
+        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def sizeHint(self) -> QSize:
+        return QSize(360, 270)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return max(240, min(315, int(round(width * 3 / 4))))
 
 
 class PreTestView(QWidget):
@@ -126,16 +166,22 @@ class PreTestView(QWidget):
         scroll.setWidgetResizable(True)
         content = QWidget(scroll)
         root = QVBoxLayout(content)
-        root.setContentsMargins(28, 22, 28, 24)
+        root.setContentsMargins(
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_y,
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_x,
+        )
         root.setSpacing(14)
 
         center_row = QHBoxLayout()
         center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.setSpacing(0)
         center_row.addStretch(1)
 
         container = QWidget(content)
         self._container = container
-        container.setMaximumWidth(1200)
+        container.setMaximumWidth(LAYOUT.page_max_width)
         container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         cv = QVBoxLayout(container)
         cv.setContentsMargins(0, 0, 0, 0)
@@ -150,7 +196,7 @@ class PreTestView(QWidget):
         self.lbl_header_title.setProperty("role", "hero")
         hdr_txt.addWidget(self.lbl_header_title)
         self.lbl_header_sub = QLabel(
-            "Comprueba la pose neutral y valida cada botón en máximo 2 intentos antes de jugar (R8.4).",
+            "Comprueba la pose neutral y valida cada botón en máximo 2 intentos antes de jugar.",
             container,
         )
         self.lbl_header_sub.setProperty("role", "subtitle")
@@ -159,13 +205,12 @@ class PreTestView(QWidget):
         hdr.addLayout(hdr_txt, stretch=1)
 
         self.lbl_game_badge = QLabel("", container)
-        self.lbl_game_badge.setStyleSheet(
-            f"background-color: {COLORS['accent_soft']}; color: {COLORS['accent']}; "
-            f"border: 1px solid {COLORS['accent']}; border-radius: 99px; "
-            "padding: 5px 12px; font-size: 12.5px; font-weight: 700;"
-        )
+        self.lbl_game_badge.setFixedHeight(26)
+        self.lbl_game_badge.setAlignment(Qt.AlignCenter)
+        self.lbl_game_badge.setFocusPolicy(Qt.NoFocus)
+        self.lbl_game_badge.setStyleSheet(tag_stylesheet("ac"))
         self.lbl_game_badge.hide()
-        hdr.addWidget(self.lbl_game_badge, alignment=Qt.AlignTop)
+        hdr.addWidget(self.lbl_game_badge, alignment=Qt.AlignVCenter)
         cv.addLayout(hdr)
 
         # Cuerpo principal: 3 paneles limpios
@@ -173,13 +218,13 @@ class PreTestView(QWidget):
         panels_row.setSpacing(14)
 
         # ==============================================================
-        # PANEL IZQUIERDO: Cámara en vivo + sensibilidad + botón actual + Sin gestos
+        # PANEL IZQUIERDO: Cámara en vivo 4:3 + sensibilidad + botón actual + Sin gestos
         # ==============================================================
         left_panel = QFrame(container)
         left_panel.setProperty("panel", True)
         lp = QVBoxLayout(left_panel)
-        lp.setContentsMargins(18, 16, 18, 16)
-        lp.setSpacing(12)
+        lp.setContentsMargins(16, 14, 16, 14)
+        lp.setSpacing(10)
 
         cam_hdr = QHBoxLayout()
         lbl_cam_title = QLabel("Cámara en vivo", left_panel)
@@ -191,18 +236,17 @@ class PreTestView(QWidget):
         cam_hdr.addWidget(self.lbl_cam_status)
         lp.addLayout(cam_hdr)
 
-        self.lbl_camera_preview = QLabel("Iniciando vista previa de cámara...", left_panel)
-        self.lbl_camera_preview.setAlignment(Qt.AlignCenter)
-        self.lbl_camera_preview.setWordWrap(True)
-        self.lbl_camera_preview.setMinimumSize(300, 225)
+        self.lbl_camera_preview = _AspectCameraLabel(
+            "Iniciando vista previa de cámara...", left_panel
+        )
         self.lbl_camera_preview.setStyleSheet(
             f"background-color: {COLORS['bg_elevated']}; "
             f"border: 1px solid {COLORS['border']}; border-radius: 10px; "
-            f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 600; padding: 12px;"
+            f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 600; padding: 0px;"
         )
-        lp.addWidget(self.lbl_camera_preview, stretch=1)
+        lp.addWidget(self.lbl_camera_preview)
 
-        # Indicador del botón actual (§22.1, R8.3)
+        # Indicador del botón actual
         self.top_left_indicator = QFrame(left_panel)
         self.top_left_indicator.setStyleSheet(
             f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
@@ -218,7 +262,7 @@ class PreTestView(QWidget):
         self.lbl_top_left_button.setWordWrap(True)
         tl_v.addWidget(self.lbl_top_left_button)
 
-        self.lbl_top_left_label = QLabel("Mira al frente en reposo (B7.3)", self.top_left_indicator)
+        self.lbl_top_left_label = QLabel("Mira al frente en reposo", self.top_left_indicator)
         self.lbl_top_left_label.setStyleSheet(
             f"font-size: 13px; color: {COLORS['text_primary']}; font-weight: 600; border: none;"
         )
@@ -226,12 +270,12 @@ class PreTestView(QWidget):
         tl_v.addWidget(self.lbl_top_left_label)
         lp.addWidget(self.top_left_indicator)
 
-        # Slider de sensibilidad (R6.13)
+        # Slider de sensibilidad
         sens_box = QWidget(left_panel)
         sens_box.setProperty("optionRow", True)
-        sens_box.setMinimumHeight(44)
+        sens_box.setMinimumHeight(40)
         sens_l = QHBoxLayout(sens_box)
-        sens_l.setContentsMargins(0, 4, 0, 4)
+        sens_l.setContentsMargins(0, 2, 0, 2)
         sens_l.setSpacing(10)
         lbl_s = QLabel("Sensibilidad", sens_box)
         lbl_s.setStyleSheet(
@@ -254,7 +298,9 @@ class PreTestView(QWidget):
         sens_l.addWidget(self.lbl_sensitivity_val)
         lp.addWidget(sens_box)
 
-        # Botón Sin gestos (R8.8)
+        lp.addStretch(1)
+
+        # Botón Sin gestos
         self.btn_no_gestures = QPushButton("Sin gestos (jugar con teclado)", left_panel)
         self.btn_no_gestures.setProperty("variant", "ghost")
         self.btn_no_gestures.setProperty("actionBtn", True)
@@ -262,16 +308,16 @@ class PreTestView(QWidget):
         self.btn_no_gestures.clicked.connect(self._on_no_gestures_clicked)
         lp.addWidget(self.btn_no_gestures)
 
-        panels_row.addWidget(left_panel, stretch=4)
+        panels_row.addWidget(left_panel, stretch=5)
 
         # ==============================================================
-        # PANEL CENTRAL: Progreso y evaluación
+        # PANEL CENTRAL: Progreso y evaluación (columna compacta)
         # ==============================================================
         center_panel = QFrame(container)
         center_panel.setProperty("panel", True)
         cp = QVBoxLayout(center_panel)
-        cp.setContentsMargins(20, 18, 20, 18)
-        cp.setSpacing(12)
+        cp.setContentsMargins(16, 14, 16, 14)
+        cp.setSpacing(10)
 
         lbl_eval_title = QLabel("Progreso y evaluación", center_panel)
         lbl_eval_title.setProperty("role", "section")
@@ -280,8 +326,8 @@ class PreTestView(QWidget):
         self.target_card = QFrame(center_panel)
         self.target_card.setProperty("card", True)
         tc_layout = QVBoxLayout(self.target_card)
-        tc_layout.setContentsMargins(20, 18, 20, 18)
-        tc_layout.setSpacing(10)
+        tc_layout.setContentsMargins(16, 14, 16, 14)
+        tc_layout.setSpacing(8)
 
         self.lbl_step = QLabel("Paso 0/0 — Comprobando pose neutral", self.target_card)
         self.lbl_step.setStyleSheet(
@@ -291,14 +337,14 @@ class PreTestView(QWidget):
 
         self.lbl_target_button = QLabel("Pose neutral", self.target_card)
         self.lbl_target_button.setStyleSheet(
-            f"font-size: 30px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+            f"font-size: 26px; font-weight: 800; color: {COLORS['accent']}; border: none;"
         )
         self.lbl_target_button.setWordWrap(True)
         tc_layout.addWidget(self.lbl_target_button)
 
         self.lbl_target_label = QLabel("Mira al frente en reposo...", self.target_card)
         self.lbl_target_label.setStyleSheet(
-            f"font-size: 16px; color: {COLORS['text_primary']}; font-weight: 600; border: none;"
+            f"font-size: 15px; color: {COLORS['text_primary']}; font-weight: 600; border: none;"
         )
         self.lbl_target_label.setWordWrap(True)
         tc_layout.addWidget(self.lbl_target_label)
@@ -306,23 +352,30 @@ class PreTestView(QWidget):
         self.lbl_attempts = QLabel(
             "Intentos usados: 0/2  |  Activaciones exitosas: 0/0", self.target_card
         )
+        self.lbl_attempts.setWordWrap(True)
         self.lbl_attempts.setStyleSheet(
             f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 600; border: none;"
         )
         tc_layout.addWidget(self.lbl_attempts)
 
+        self.lbl_time_remaining = QLabel("Tiempo del intento", self.target_card)
+        self.lbl_time_remaining.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13px; font-weight: 600; border: none;"
+        )
+        tc_layout.addWidget(self.lbl_time_remaining)
+
         self.progress_time = QProgressBar(self.target_card)
         self.progress_time.setRange(0, 100)
         self.progress_time.setValue(100)
-        self.progress_time.setMinimumHeight(20)
-        self.progress_time.setFormat("Tiempo del intento")
+        self.progress_time.setTextVisible(False)
+        self.progress_time.setFixedHeight(10)
         tc_layout.addWidget(self.progress_time)
 
         cp.addWidget(self.target_card)
 
         self.lbl_status = QLabel("", center_panel)
         self.lbl_status.setWordWrap(True)
-        self.lbl_status.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13.5px;")
+        self.lbl_status.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px;")
         cp.addWidget(self.lbl_status)
 
         cp.addStretch(1)
@@ -330,10 +383,12 @@ class PreTestView(QWidget):
         # Controles inferiores del panel central
         eval_footer = QVBoxLayout()
         eval_footer.setSpacing(8)
-        self.btn_skip_attempt = QPushButton("Registrar intento fallido", center_panel)
+        self.btn_skip_attempt = QPushButton("Saltar intento", center_panel)
         self.btn_skip_attempt.setProperty("variant", "ghost")
+        self.btn_skip_attempt.setProperty("actionBtn", True)
+        self.btn_skip_attempt.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.btn_skip_attempt.setCursor(Qt.PointingHandCursor)
-        self.btn_skip_attempt.setToolTip("Cuenta un intento fallido en este botón.")
+        self.btn_skip_attempt.setToolTip("Salta este intento y lo cuenta como intento fallido.")
         self.btn_skip_attempt.clicked.connect(self._on_manual_fail_attempt)
         eval_footer.addWidget(self.btn_skip_attempt)
 
@@ -345,7 +400,7 @@ class PreTestView(QWidget):
         eval_footer.addWidget(self.btn_cancel)
         cp.addLayout(eval_footer)
 
-        panels_row.addWidget(center_panel, stretch=4)
+        panels_row.addWidget(center_panel, stretch=3)
 
         # ==============================================================
         # PANEL DERECHO: Guía del gesto (preparado para avatar Fase 4) / Recuperación
@@ -424,7 +479,7 @@ class PreTestView(QWidget):
         nr_l.addWidget(lbl_nr_title)
 
         lbl_nr_desc = QLabel(
-            "Tu postura o encuadre difiere de la referencia guardada. No se modificó ningún dato (R6.9).",
+            "Tu postura o encuadre difiere de la referencia guardada. No se modificó ningún dato.",
             self.neutral_recovery_panel,
         )
         lbl_nr_desc.setWordWrap(True)
@@ -524,6 +579,7 @@ class PreTestView(QWidget):
         fp_v.addStretch()
 
         self.right_scroll.setWidget(self.failure_options_panel)
+        style_scroll_area(self.right_scroll)
         self.failure_options_panel.hide()
         self.right_scroll.hide()
         rp.addWidget(self.right_scroll, stretch=1)
@@ -537,6 +593,7 @@ class PreTestView(QWidget):
         root.addLayout(center_row, stretch=1)
 
         scroll.setWidget(content)
+        style_scroll_area(scroll, content)
         outer.addWidget(scroll)
 
     # ------------------------------------------------------------------
@@ -608,6 +665,10 @@ class PreTestView(QWidget):
         else:
             self.lbl_game_badge.hide()
 
+        if not profile.is_temporary and vision is not None and vision.active_profile_path is not None:
+            profile.sensitivity = load_sensitivity_from_file(
+                vision.active_profile_path, default=profile.sensitivity
+            )
         self.set_sensitivity_value(profile.sensitivity)
         self.lbl_camera_preview.setPixmap(QPixmap())
         self.lbl_camera_preview.setText("Iniciando cámara en vivo...")
@@ -637,6 +698,8 @@ class PreTestView(QWidget):
     def _on_sensitivity_slider_changed(self, value: int) -> None:
         thr = round(value / 100.0, 2)
         self.lbl_sensitivity_val.setText(f"{value}%")
+        if self.profile is not None:
+            self.profile.sensitivity = thr
         if self.vision is not None:
             self.vision.set_sensitivity(thr)
         self.sensitivity_changed.emit(thr)
@@ -690,15 +753,16 @@ class PreTestView(QWidget):
             self.lbl_cam_status.setText("Sin señal de cámara")
             return
         sz = self.lbl_camera_preview.size()
-        target = (
-            (max(160, sz.width() - 8), max(120, sz.height() - 8))
-            if sz.width() > 24 and sz.height() > 24
-            else (320, 240)
-        )
-        pix = bgr_frame_to_qpixmap(
-            obs.frame_bgr, landmarks=obs.landmarks, target_size=target
-        )
-        if not pix.isNull():
+        tw = max(320, sz.width() - 2) if sz.width() > 24 else 320
+        th = max(240, sz.height() - 2) if sz.height() > 24 else 240
+        raw_pix = bgr_frame_to_qpixmap(obs.frame_bgr, landmarks=obs.landmarks)
+        if not raw_pix.isNull():
+            scaled = raw_pix.scaled(
+                tw, th, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+            )
+            x_off = max(0, (scaled.width() - tw) // 2)
+            y_off = max(0, (scaled.height() - th) // 2)
+            pix = scaled.copy(x_off, y_off, min(tw, scaled.width()), min(th, scaled.height()))
             self.lbl_camera_preview.setText("")
             self.lbl_camera_preview.setPixmap(pix)
         if obs.face_detected:
@@ -757,7 +821,7 @@ class PreTestView(QWidget):
         self._render_status(st)
 
     def _render_status(self, st: PreTestStatus) -> None:
-        self.lbl_status.setText(st.message)
+        self.lbl_status.setText(_clean_status_message(st.message))
         self.lbl_attempts.setText(
             f"Intentos usados: {st.attempts_used}/{st.max_attempts}  |  "
             f"Activaciones exitosas: {st.successful_activations}/{st.total_steps}"
@@ -783,16 +847,18 @@ class PreTestView(QWidget):
                 f"Mira al frente en reposo ({len(self._neutral_samples)}/8)"
             )
             self.target_card.setStyleSheet("")
-            self.lbl_step.setText("Paso previo — Compatibilidad neutral (R6.7)")
+            self.lbl_step.setText("Paso previo — Compatibilidad neutral")
             self.lbl_target_button.setText("Mira al frente en reposo")
             self.lbl_target_button.setStyleSheet(
-                f"font-size: 28px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+                f"font-size: 24px; font-weight: 800; color: {COLORS['accent']}; border: none;"
             )
             self.lbl_target_label.setText(
                 f"Verificando referencia neutral ({len(self._neutral_samples)}/8)..."
             )
             self.progress_time.setValue(int(len(self._neutral_samples) * 100 / 8))
-            self.progress_time.setFormat(f"Neutral: {len(self._neutral_samples)}/8")
+            self.lbl_time_remaining.setText(
+                f"Verificación neutral: {len(self._neutral_samples)}/8"
+            )
             self.lbl_guide_cue.setText("Pose neutral")
             self.lbl_guide_subcue.setText("Relaja el rostro y mira hacia la cámara")
             self.lbl_guide_instruction.setText(
@@ -819,11 +885,11 @@ class PreTestView(QWidget):
             self.lbl_top_left_button.setStyleSheet(
                 f"font-size: 14px; font-weight: 800; color: {COLORS['warning']}; border: none;"
             )
-            self.lbl_top_left_label.setText("No se sobrescribió la configuración (R6.9)")
+            self.lbl_top_left_label.setText("No se sobrescribió la configuración")
             self.target_card.setStyleSheet(
                 f"QFrame[card='true'] {{ background-color: #241B0C; border: 1.5px solid {COLORS['warning']}; border-radius: 14px; }}"
             )
-            self.lbl_step.setText("Referencia neutral no compatible (R6.9)")
+            self.lbl_step.setText("Referencia neutral no compatible")
             self.lbl_target_button.setText("Ajuste requerido")
             self.lbl_target_button.setStyleSheet(
                 f"font-size: 24px; font-weight: 800; color: {COLORS['warning']}; border: none;"
@@ -832,7 +898,7 @@ class PreTestView(QWidget):
                 "Tu postura o encuadre difiere de la referencia guardada. Elige una opción en el panel derecho."
             )
             self.progress_time.setValue(0)
-            self.progress_time.setFormat("Ajuste requerido")
+            self.lbl_time_remaining.setText("Ajuste requerido")
             self.avatar_widget.stop_animation()
             self._last_avatar_key = None
             return
@@ -863,13 +929,13 @@ class PreTestView(QWidget):
             )
             self.lbl_target_button.setText(st.current_button)
             self.lbl_target_button.setStyleSheet(
-                f"font-size: 30px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+                f"font-size: 26px; font-weight: 800; color: {COLORS['accent']}; border: none;"
             )
             self.lbl_target_label.setText(f"Tu gesto: «{st.current_label}»")
             timeout_s = self.controller.config.attempt_timeout_s if self.controller else 8.0
             pct = int(max(0.0, min(1.0, st.remaining_s / max(0.1, timeout_s))) * 100)
             self.progress_time.setValue(pct)
-            self.progress_time.setFormat(f"Tiempo restante: {st.remaining_s:.1f} s")
+            self.lbl_time_remaining.setText(f"Tiempo restante: {st.remaining_s:.1f} s")
 
             self.lbl_guide_cue.setText(st.current_button)
             self.lbl_guide_subcue.setText(f"«{st.current_label}»")
@@ -904,7 +970,7 @@ class PreTestView(QWidget):
             )
             self.lbl_target_label.setText(f"Gesto «{st.current_label}» verificado correctamente.")
             self.progress_time.setValue(100)
-            self.progress_time.setFormat("¡Reconocido!")
+            self.lbl_time_remaining.setText("¡Reconocido!")
             self.lbl_guide_cue.setText("¡Reconocido!")
             self.lbl_guide_subcue.setText(f"{st.current_button} verificado")
             return
@@ -948,7 +1014,7 @@ class PreTestView(QWidget):
                 "Elige una opción en el panel derecho para continuar."
             )
             self.progress_time.setValue(0)
-            self.progress_time.setFormat("Prueba pausada")
+            self.lbl_time_remaining.setText("Prueba pausada")
 
             prof_name = self.profile.name if self.profile is not None else "la configuración"
             self.lbl_failure_recommendation.setText(

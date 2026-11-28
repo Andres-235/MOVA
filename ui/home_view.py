@@ -29,8 +29,10 @@ from ui.theme.layout import (
     COLORS,
     CONSOLE_DISPLAY_TITLES,
     CONSOLE_ROM_EXTENSIONS,
+    LAYOUT,
     format_rom_title,
     render_console_silhouette_pixmap,
+    style_scroll_area,
     tag_stylesheet,
 )
 from ui.widgets.console_card import ConsoleCard, GameCoverCard
@@ -87,16 +89,22 @@ class HomeView(QWidget):
         content = QWidget(scroll)
         self._content = content
         root = QVBoxLayout(content)
-        root.setContentsMargins(32, 26, 32, 32)
+        root.setContentsMargins(
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_y,
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_x,
+        )
         root.setSpacing(14)
 
         center_row = QHBoxLayout()
         center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.setSpacing(0)
         center_row.addStretch(1)
 
         container = QWidget(content)
         self._container = container
-        container.setMaximumWidth(1200)
+        container.setMaximumWidth(LAYOUT.page_max_width)
         container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         cv = QVBoxLayout(container)
         cv.setContentsMargins(0, 0, 0, 0)
@@ -244,6 +252,9 @@ class HomeView(QWidget):
 
         self.badge_proto = QLabel("Prototipo", self.proto_card)
         self.badge_proto.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.badge_proto.setFixedHeight(26)
+        self.badge_proto.setAlignment(Qt.AlignCenter)
+        self.badge_proto.setFocusPolicy(Qt.NoFocus)
         self.badge_proto.setStyleSheet(tag_stylesheet("ac"))
         pv.addWidget(self.badge_proto, alignment=Qt.AlignVCenter)
         proto_row.addWidget(self.proto_card)
@@ -313,6 +324,7 @@ class HomeView(QWidget):
         root.addStretch(1)
 
         scroll.setWidget(content)
+        style_scroll_area(scroll, content)
         outer.addWidget(scroll)
         self._rebuild_roms_summary()
         self._refresh_continue_card()
@@ -749,6 +761,9 @@ class HomeView(QWidget):
                 f"{len(local_roms)} ROM{'s' if len(local_roms) != 1 else ''} local{'es' if len(local_roms) != 1 else ''}",
                 panel,
             )
+            count_badge.setFixedHeight(26)
+            count_badge.setAlignment(Qt.AlignCenter)
+            count_badge.setFocusPolicy(Qt.NoFocus)
             count_badge.setStyleSheet(tag_stylesheet("ok" if local_roms else "no"))
             hdr.addWidget(count_badge)
             pv.addLayout(hdr)

@@ -273,11 +273,30 @@ class VisionService(QObject):
         self._last_frame_perf = 0.0
         self._camera_started_perf = 0.0
 
-    def enter_standby(self) -> None:
-        """Pausa reconocimiento e inyección manteniendo viva la sesión única de cámara."""
+    def enter_standby(self, *, release_camera: bool = False) -> None:
+        """Pausa reconocimiento e inyección sin abrir la cámara si está apagada.
+
+        Si `release_camera=True` (p. ej. al navegar a pestañas pasivas sin cámara),
+        libera `VideoCapture` cuando estaba abierto para apagar el LED.
+        """
         self.set_sendinput_enabled(False)
         self.set_recognition_enabled(False)
         self._manager.release_all()
+        if not self.is_running():
+            self._poll_timer.stop()
+            return
+        if release_camera:
+            self.stop_camera(wait_timeout_s=1.0)
+
+    def release_for_passive_view(self, wait_timeout_s: float = 1.0) -> None:
+        """Asegura que `VideoCapture` permanezca cerrado en pestañas pasivas (sin LED fantasma)."""
+        self.set_sendinput_enabled(False)
+        self.set_recognition_enabled(False)
+        self._manager.release_all()
+        if self.is_running():
+            self.stop_camera(wait_timeout_s=wait_timeout_s)
+        else:
+            self._poll_timer.stop()
 
     def start_camera(
         self,
@@ -370,6 +389,7 @@ class VisionService(QObject):
 
     def _poll_once(self) -> None:
         if self._provider is None or not self.is_running():
+            self._poll_timer.stop()
             return
         obs = self._provider.get_latest(timeout_s=0.0)
         if obs is None or obs.timestamp_ms == self._last_ts:

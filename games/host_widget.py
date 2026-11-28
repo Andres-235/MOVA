@@ -331,7 +331,8 @@ class GameHostWindow(QMainWindow):
             self._canvas_press_counts[lbl] = self._canvas_press_counts.get(lbl, 0) + 1
 
     def get_session_duration_s(self) -> float:
-        return round(max(0.0, time.monotonic() - self._session_started_mono), 2)
+        elapsed = max(0.0, time.monotonic() - self._session_started_mono)
+        return round(elapsed, 2) if elapsed >= 0.01 else round(elapsed, 4)
 
     def get_gesture_counts(self) -> dict[str, int]:
         if self._gesture_counts:

@@ -19,20 +19,17 @@ from PySide6.QtWidgets import (
 
 from database.repository import MovaRepository, UserRecord
 from games import MINIGAME_CATALOG, ScoreStore
-from ui.theme.layout import COLORS, format_rom_title
+from ui.theme.layout import COLORS, LAYOUT, format_rom_title, style_scroll_area
 
 
 def format_playtime(total_seconds: float) -> str:
-    """Formatea tiempo total jugado (`0 min`, `42 s`, `< 1 min`, `24 min`, `1 h 15 min`)."""
+    """Formatea tiempo total jugado (`0 min`, `< 1 min` para 1–59 s, `24 min`, `1 h 15 min`)."""
     raw = max(0.0, float(total_seconds or 0.0))
     if raw <= 0.0:
         return "0 min"
-    secs = int(round(raw))
-    if secs <= 0:
+    if raw < 60.0:
         return "< 1 min"
-    if secs < 60:
-        return f"{secs} s"
-    total_mins = secs // 60
+    total_mins = int(raw) // 60
     hours, mins = divmod(total_mins, 60)
     if hours > 0:
         return f"{hours} h {mins} min" if mins > 0 else f"{hours} h"
@@ -66,16 +63,22 @@ class StatsView(QWidget):
         content = QWidget(scroll)
         self._content = content
         root = QVBoxLayout(content)
-        root.setContentsMargins(32, 28, 32, 32)
+        root.setContentsMargins(
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_y,
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_x,
+        )
         root.setSpacing(16)
 
         center_row = QHBoxLayout()
         center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.setSpacing(0)
         center_row.addStretch(1)
 
         container = QWidget(content)
         self._container = container
-        container.setMaximumWidth(1200)
+        container.setMaximumWidth(LAYOUT.page_max_width)
         container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         cv = QVBoxLayout(container)
         cv.setContentsMargins(0, 0, 0, 0)
@@ -131,6 +134,7 @@ class StatsView(QWidget):
         root.addStretch(1)
 
         scroll.setWidget(content)
+        style_scroll_area(scroll, content)
         outer.addWidget(scroll)
 
     def _make_kpi_card(
@@ -167,6 +171,9 @@ class StatsView(QWidget):
         user: Optional[UserRecord] = None,
         stats_enabled: bool = True,
     ) -> None:
+        if account_id != self._account_id:
+            self._gesture_counts.clear()
+            self._top_gesture_override = None
         self._account_id = account_id
         self._repository = repository
         self._user = user
@@ -277,15 +284,15 @@ class StatsView(QWidget):
         for d in MINIGAME_CATALOG:
             if d.score_key.lower() == low or d.id.lower() == low:
                 return d.id, d.title
+        stem = key
         if low.startswith("retroarch_"):
             parts = key.split("_", 2)
             if len(parts) == 3 and parts[2].strip():
                 stem = parts[2].strip()
-                return f"rom:{stem.lower()}", format_rom_title(stem)
-        if low.startswith("rom:"):
+        elif low.startswith("rom:"):
             stem = key[4:].strip()
-            return f"rom:{stem.lower()}", format_rom_title(stem)
-        return f"rom:{low}", format_rom_title(key)
+        disp = format_rom_title(stem)
+        return f"rom:{disp.lower()}", disp
 
     def _friendly_title(self, key: str) -> str:
         _, title = self._normalize_game_key(key)
@@ -297,6 +304,7 @@ class StatsView(QWidget):
         summary = self.score_store.get_summary(self._account_id)
         merged: dict[str, dict[str, float]] = {}
         display_titles: dict[str, str] = {}
+        has_summary_duration: set[str] = set()
         for gkey, info in summary.items():
             if not isinstance(info, dict):
                 continue
@@ -316,7 +324,42 @@ class StatsView(QWidget):
             entry["best_score"] = max(entry["best_score"], float(int(info.get("best_score", 0))))
             entry["sessions_gestos"] += float(int(info.get("sessions_gestos", 0)))
             entry["sessions_sin_gestos"] += float(int(info.get("sessions_sin_gestos", 0)))
-            entry["play_seconds"] += self._extract_seconds_from_info(info)
+            secs = self._extract_seconds_from_info(info)
+            if secs > 0.0:
+                entry["play_seconds"] += secs
+                has_summary_duration.add(canon_key)
+
+        # Respaldo de historial solo para juegos sin `duration_s` ya acumulado en summary
+        try:
+            raw = self.score_store._load_raw()
+            hist = raw.get("history") or raw.get("sessions") or []
+            if isinstance(hist, list):
+                for item in hist:
+                    if not isinstance(item, dict):
+                        continue
+                    prof = str(item.get("profile_name") or item.get("profile") or "default")
+                    if prof != self._account_id:
+                        continue
+                    gkey = str(item.get("game_key") or item.get("game_id") or "")
+                    canon_key, disp_title = self._normalize_game_key(gkey)
+                    if not canon_key or canon_key in has_summary_duration:
+                        continue
+                    secs = self._extract_seconds_from_info(item)
+                    if secs <= 0.0:
+                        continue
+                    display_titles.setdefault(canon_key, disp_title)
+                    entry = merged.setdefault(
+                        canon_key,
+                        {
+                            "best_score": 0.0,
+                            "sessions_gestos": 0.0,
+                            "sessions_sin_gestos": 0.0,
+                            "play_seconds": 0.0,
+                        },
+                    )
+                    entry["play_seconds"] += secs
+        except Exception:
+            pass
 
         if self._repository is not None and self._user is not None:
             try:
@@ -353,7 +396,7 @@ class StatsView(QWidget):
             sum(v["sessions_gestos"] + v["sessions_sin_gestos"] for v in merged.values())
         )
         total_nogest = int(sum(v["sessions_sin_gestos"] for v in merged.values()))
-        total_seconds = sum(v["play_seconds"] for v in merged.values())
+        total_seconds = sum(v["play_seconds"] for v in merged.values() if v["play_seconds"] > 0.0)
         games_played = sum(
             1
             for v in merged.values()
@@ -429,12 +472,13 @@ class StatsView(QWidget):
             )
             rh.addWidget(bar, stretch=3)
 
-            time_str = format_playtime(info["play_seconds"])
             best_score = int(info["best_score"])
-            detail = (
-                f"{time_str}  ·  Récord: {best_score}  ·  "
-                f"{sessions} partida{'s' if sessions != 1 else ''}"
-            )
+            parts: list[str] = []
+            if info["play_seconds"] > 0.0:
+                parts.append(format_playtime(info["play_seconds"]))
+            parts.append(f"Récord: {best_score}")
+            parts.append(f"{sessions} partida{'s' if sessions != 1 else ''}")
+            detail = "  ·  ".join(parts)
             lbl_v = QLabel(detail, row)
             lbl_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             lbl_v.setMinimumWidth(240)
