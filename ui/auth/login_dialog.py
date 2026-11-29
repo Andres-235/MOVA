@@ -74,23 +74,7 @@ class LoginDialog(QDialog):
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(12)
 
-        # Cabecera centrada estilo design_reference.html
-        top_row = QHBoxLayout()
-        top_row.setSpacing(8)
-        top_row.addStretch()
-        if self.allow_cancel:
-            self.btn_close_x = QPushButton("✕", card)
-            self.btn_close_x.setCursor(Qt.PointingHandCursor)
-            self.btn_close_x.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-            self.btn_close_x.setStyleSheet(
-                f"QPushButton {{ background: transparent; color: {COLORS['text_muted']}; "
-                "border: none; border-radius: 8px; font-size: 14px; padding: 4px 9px; } "
-                f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; color: {COLORS['text_primary']}; }}"
-            )
-            self.btn_close_x.clicked.connect(self.reject)
-            top_row.addWidget(self.btn_close_x)
-        root.addLayout(top_row)
-
+        # Cabecera centrada (solo la X nativa de la barra de título de Windows)
         lbl_brand = QLabel(
             f'<span style="color:{COLORS["text_primary"]};">M</span>'
             f'<span style="color:{COLORS["accent"]};">OVA</span>',

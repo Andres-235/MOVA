@@ -616,6 +616,7 @@ class MainWindow(QMainWindow):
         self._active_temp_session: Optional[tuple[CalibrationProfile, str, str, str]] = None
         self._sidebar_auto_collapsed: bool = False
         self._sidebar_state_before_auto_collapse: Optional[bool] = None
+        self._was_maximized_before_game: bool = False
         self._launching_game: bool = False
 
         self._retroarch_poll_timer = QTimer(self)
@@ -1341,15 +1342,25 @@ class MainWindow(QMainWindow):
         return in_pretest or in_minigame or in_retroarch
 
     def _collapse_sidebar_for_session(self) -> None:
-        """Colapsa la barra lateral a 68 px recordando su estado previo para restaurarlo al salir."""
+        """Colapsa la barra lateral a 68 px recordando estado previo y maximizado para restaurar al salir."""
         if not self._sidebar_auto_collapsed:
+            self._was_maximized_before_game = self.isMaximized()
             self._sidebar_state_before_auto_collapse = self.sidebar.is_collapsed
             self._sidebar_auto_collapsed = True
         if not self.sidebar.is_collapsed:
             self.sidebar.set_collapsed(True, animate=False)
 
+    def _restore_window_maximized_if_needed(self) -> None:
+        """Restaura el estado maximizado si la ventana estaba maximizada antes de iniciar."""
+        if not self._was_maximized_before_game:
+            return
+        if self.isVisible():
+            self.showMaximized()
+        else:
+            self.setWindowState(self.windowState() | Qt.WindowMaximized)
+
     def _restore_sidebar_after_session(self, *, force: bool = False) -> None:
-        """Restaura el estado previo de la barra lateral al salir de prueba previa o partida."""
+        """Restaura el estado previo de la barra lateral y la ventana maximizada al salir."""
         if not self._sidebar_auto_collapsed:
             return
         if not force and self._is_in_game_or_pretest():
@@ -1359,6 +1370,8 @@ class MainWindow(QMainWindow):
         self._sidebar_state_before_auto_collapse = None
         if prev is not None:
             self.sidebar.set_collapsed(prev, animate=False)
+        if not force:
+            self._restore_window_maximized_if_needed()
 
     def _navigate(
         self,
@@ -2837,7 +2850,10 @@ class MainWindow(QMainWindow):
                 console_id, f"rom:{title.lower()}", title, profile_name=prof_name
             )
         self.home_view.refresh_continue_playing()
-        self.showNormal()
+        if self._was_maximized_before_game or self.isMaximized():
+            self.showMaximized()
+        else:
+            self.showNormal()
         self.raise_()
         self.activateWindow()
 
