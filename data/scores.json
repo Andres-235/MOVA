@@ -2,7 +2,7 @@
   "profiles": {
     "default": {
       "snake": {
-        "best_score": 50,
+        "best_score": 80,
         "sessions_gestos": 9,
         "sessions_sin_gestos": 1
       },
@@ -25,7 +25,7 @@
         "played_at": "2026-11-27T06:32:38.013967-05:00"
       },
       "pong": {
-        "best_score": 10,
+        "best_score": 30,
         "sessions_gestos": 3,
         "sessions_sin_gestos": 1
       },
