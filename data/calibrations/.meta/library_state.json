@@ -34,7 +34,7 @@
   "game_titles": {
     "prototipo:pong": "pong",
     "prototipo:sokoban": "sokoban",
-    "prototipo:tictactoe": "Tres en raya (Triqui)",
+    "prototipo:tictactoe": "tictactoe",
     "prototipo:snake": "snake",
     "atari2600:rom:sheepitup_ntsc": "rom:sheepitup_ntsc",
     "prototipo:game_2048": "game_2048"

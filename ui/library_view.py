@@ -1,4 +1,4 @@
-"""Vista Biblioteca: tarjetas sobrias por consola, buscador, filtros y vista cuadrícula/lista."""
+"""Vista Biblioteca: tarjetas sobrias fluidas (~340 px), buscador, filtros y vista cuadrícula/lista."""
 
 from __future__ import annotations
 
@@ -6,12 +6,13 @@ from datetime import datetime
 import time
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
+    QLayoutItem,
     QLineEdit,
     QPushButton,
     QScrollArea,
@@ -28,15 +29,19 @@ from ui.theme.layout import (
     COLORS,
     CONSOLE_DISPLAY_TITLES,
     LAYOUT,
+    console_accent_color,
     format_rom_title,
     style_scroll_area,
     tag_stylesheet,
 )
 
-# Mapa de color identificativo fijo por consola (sin rotar degradados por índice)
+# Ancho uniforme de tarjeta en modo cuadrícula fluida
+CARD_GRID_WIDTH: int = 340
+
+# Mapa base de colores identificativos fijos por consola (el tono efectivo se adapta a Claro/Oscuro vía layout.py)
 CONSOLE_FIXED_COLORS: dict[str, str] = {
     "prototipo": "#10B981",  # Control cuadrado
-    "atari2600": "#F59E0B",  # Atari 2600
+    "atari2600": "#EC4899",  # Atari 2600 (magenta/rosa diferenciado de NES y ámbar)
     "nes": "#EF4444",        # NES
     "snes": "#6366F1",       # Super Nintendo
     "genesis": "#3B82F6",    # Sega Genesis
@@ -44,7 +49,7 @@ CONSOLE_FIXED_COLORS: dict[str, str] = {
 
 
 def get_console_color(console_id: str) -> str:
-    return CONSOLE_FIXED_COLORS.get(str(console_id or "").strip().lower(), "#6366F1")
+    return console_accent_color(console_id)
 
 
 def hex_to_rgba(hex_color: str, alpha: float) -> str:
@@ -56,6 +61,117 @@ def hex_to_rgba(hex_color: str, alpha: float) -> str:
     except ValueError:
         return f"rgba(99, 102, 241, {alpha:.2f})"
     return f"rgba({r}, {g}, {b}, {alpha:.2f})"
+
+
+class FlowCardLayout(QLayout):
+    """Layout fluido que acomoda tarjetas de ancho fijo (~340 px) según el ancho disponible."""
+
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        *,
+        h_spacing: int = 12,
+        v_spacing: int = 12,
+    ) -> None:
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self._h_spacing = int(h_spacing)
+        self._v_spacing = int(v_spacing)
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def __del__(self) -> None:
+        while self._items:
+            self.takeAt(0)
+
+    def addItem(self, item: QLayoutItem) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> Optional[QLayoutItem]:
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int) -> Optional[QLayoutItem]:
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self) -> Qt.Orientation:
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, max(1, width), 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        max_w = 0
+        max_h = 0
+        for item in self._items:
+            w = item.widget()
+            if w is not None and w.isHidden():
+                continue
+            sz = item.minimumSize()
+            max_w = max(max_w, sz.width())
+            max_h = max(max_h, sz.height())
+        margins = self.contentsMargins()
+        return QSize(
+            max_w + margins.left() + margins.right(),
+            max_h + margins.top() + margins.bottom(),
+        )
+
+    def _do_layout(self, rect: QRect, *, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        effective = rect.adjusted(
+            margins.left(), margins.top(), -margins.right(), -margins.bottom()
+        )
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+
+        for item in self._items:
+            w = item.widget()
+            if w is not None and w.isHidden():
+                continue
+            sz = item.sizeHint()
+            if w is not None and w.minimumWidth() > 0:
+                item_w = max(sz.width(), w.minimumWidth())
+                if w.maximumWidth() < 16777215:
+                    item_w = min(item_w, w.maximumWidth())
+            else:
+                item_w = sz.width()
+            if w is not None and w.minimumHeight() > 0:
+                item_h = max(sz.height(), w.minimumHeight())
+                if w.maximumHeight() < 16777215:
+                    item_h = min(item_h, w.maximumHeight())
+            else:
+                item_h = sz.height()
+
+            next_x = x + item_w + self._h_spacing
+            if x + item_w > effective.right() + 1 and line_height > 0:
+                x = effective.x()
+                y = y + line_height + self._v_spacing
+                next_x = x + item_w + self._h_spacing
+                line_height = 0
+
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), QSize(item_w, item_h)))
+
+            x = next_x
+            line_height = max(line_height, item_h)
+
+        return y + line_height - rect.y() + margins.bottom()
 
 
 def parse_activity_timestamp(value: object) -> Optional[float]:
@@ -275,7 +391,7 @@ def _title_initial(title: str) -> str:
 
 
 class GameLibraryCard(QFrame):
-    """Tarjeta sobria y funcional (~120 px en cuadrícula o compacta en lista) con color fijo por consola."""
+    """Tarjeta sobria y funcional compartida entre Inicio, Biblioteca y Favoritos."""
 
     clicked = Signal(str, str)           # (console_id, game_id)
     favorite_clicked = Signal(str, str)  # (console_id, game_id)
@@ -290,6 +406,7 @@ class GameLibraryCard(QFrame):
         status_kind: str = "ok",
         activity_text: str = "Sin partidas aún",
         is_favorite: bool = False,
+        playable: bool = True,
         view_mode: str = "grid",
         parent: Optional[QWidget] = None,
     ) -> None:
@@ -301,19 +418,22 @@ class GameLibraryCard(QFrame):
         self._status_kind = status_kind
         self._activity_text = activity_text or "Sin partidas aún"
         self._is_favorite = bool(is_favorite)
+        self._playable = bool(playable)
         self._view_mode = "list" if view_mode == "list" else "grid"
         self._console_color = get_console_color(console_id)
         self._console_name = CONSOLE_DISPLAY_TITLES.get(console_id, console_id.upper())
 
         self.setObjectName("gameLibraryCard")
-        self.setCursor(Qt.PointingHandCursor)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setCursor(Qt.PointingHandCursor if self._playable else Qt.ArrowCursor)
         if self._view_mode == "list":
-            self.setMinimumHeight(84)
-            self.setMaximumHeight(96)
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            self.setMinimumHeight(86)
+            self.setMaximumHeight(98)
         else:
-            self.setMinimumHeight(120)
-            self.setMaximumHeight(130)
+            self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            self.setFixedWidth(CARD_GRID_WIDTH)
+            self.setMinimumHeight(130)
+            self.setMaximumHeight(138)
 
         self._build_ui()
         self.apply_theme()
@@ -336,22 +456,22 @@ class GameLibraryCard(QFrame):
         # Recuadro con inicial grande del juego
         self._lbl_initial = QLabel(_title_initial(self.title), body)
         self._lbl_initial.setAlignment(Qt.AlignCenter)
-        self._lbl_initial.setFixedSize(46, 46)
+        self._lbl_initial.setFixedSize(42, 42)
 
         # Título
         self._lbl_title = QLabel(self.title, body)
         self._lbl_title.setToolTip(self.title)
         self._lbl_title.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
-        # Chip de consola
+        # Chip de consola discreto en forma de píldora (24-26 px)
         self._lbl_console_chip = QLabel(self._console_name, body)
-        self._lbl_console_chip.setFixedHeight(22)
+        self._lbl_console_chip.setFixedHeight(25)
         self._lbl_console_chip.setAlignment(Qt.AlignCenter)
         self._lbl_console_chip.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
-        # Chip de estado
+        # Chip de estado en forma de píldora uniforme (24-26 px)
         self._lbl_status_chip = QLabel(self._status_label, body)
-        self._lbl_status_chip.setFixedHeight(22)
+        self._lbl_status_chip.setFixedHeight(25)
         self._lbl_status_chip.setAlignment(Qt.AlignCenter)
         self._lbl_status_chip.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
@@ -359,11 +479,12 @@ class GameLibraryCard(QFrame):
         self._lbl_activity = QLabel(self._activity_text, body)
         self._lbl_activity.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
-        # Botón de corazón (favorito)
+        # Botón de corazón con área táctil mínima accesible 44x44 px
         self.btn_favorite = QPushButton("♥" if self._is_favorite else "♡", body)
         self.btn_favorite.setCursor(Qt.PointingHandCursor)
         self.btn_favorite.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.btn_favorite.setFixedSize(32, 32)
+        self.btn_favorite.setMinimumSize(44, 44)
+        self.btn_favorite.setFixedSize(44, 44)
         self.btn_favorite.setToolTip(
             "Quitar de favoritos" if self._is_favorite else "Añadir a favoritos"
         )
@@ -371,20 +492,28 @@ class GameLibraryCard(QFrame):
             lambda: self.favorite_clicked.emit(self.console_id, self.game_id)
         )
 
-        # Botón ▶ Jugar siempre visible (sin depender de :hover)
-        self.btn_play = QPushButton("▶ Jugar", body)
-        self.btn_play.setCursor(Qt.PointingHandCursor)
+        # Botón de acción siempre visible (▶ Jugar o Sin archivo deshabilitado)
+        self.btn_play = QPushButton("▶ Jugar" if self._playable else "Sin archivo", body)
         self.btn_play.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_play.setMinimumHeight(34)
-        self.btn_play.setMinimumWidth(92)
+        self.btn_play.setMinimumWidth(98)
         self.btn_play.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.btn_play.clicked.connect(
-            lambda: self.clicked.emit(self.console_id, self.game_id)
-        )
+        self.btn_play.setAttribute(Qt.WA_AlwaysShowToolTips, True)
+        if self._playable:
+            self.btn_play.setEnabled(True)
+            self.btn_play.setCursor(Qt.PointingHandCursor)
+            self.btn_play.setToolTip(f"Jugar a {self.title}")
+            self.btn_play.clicked.connect(
+                lambda: self.clicked.emit(self.console_id, self.game_id)
+            )
+        else:
+            self.btn_play.setEnabled(False)
+            self.btn_play.setCursor(Qt.ForbiddenCursor)
+            self.btn_play.setToolTip("Falta el archivo del juego")
 
         if self._view_mode == "list":
             row = QHBoxLayout(body)
-            row.setContentsMargins(14, 10, 14, 10)
+            row.setContentsMargins(12, 10, 12, 10)
             row.setSpacing(12)
             row.addWidget(self._lbl_initial, alignment=Qt.AlignVCenter)
 
@@ -406,24 +535,20 @@ class GameLibraryCard(QFrame):
             row.addWidget(self.btn_favorite, alignment=Qt.AlignVCenter)
             row.addWidget(self.btn_play, alignment=Qt.AlignVCenter)
         else:
-            row = QHBoxLayout(body)
-            row.setContentsMargins(12, 10, 12, 10)
-            row.setSpacing(12)
-            row.addWidget(self._lbl_initial, alignment=Qt.AlignTop)
-
-            col = QVBoxLayout()
-            col.setContentsMargins(0, 0, 0, 0)
+            col = QVBoxLayout(body)
+            col.setContentsMargins(10, 8, 10, 8)
             col.setSpacing(6)
 
-            # Fila 1: Título + Corazón arriba a la derecha
+            # Fila 1: Inicial grande + Título + Corazón accesible 44x44 arriba a la derecha
             r1 = QHBoxLayout()
             r1.setContentsMargins(0, 0, 0, 0)
-            r1.setSpacing(8)
-            r1.addWidget(self._lbl_title, stretch=1)
+            r1.setSpacing(10)
+            r1.addWidget(self._lbl_initial, alignment=Qt.AlignVCenter)
+            r1.addWidget(self._lbl_title, stretch=1, alignment=Qt.AlignVCenter)
             r1.addWidget(self.btn_favorite, alignment=Qt.AlignTop | Qt.AlignRight)
             col.addLayout(r1)
 
-            # Fila 2: Chip de consola + Chip de estado
+            # Fila 2: Píldoras uniformes (consola discreta + estado)
             r2 = QHBoxLayout()
             r2.setContentsMargins(0, 0, 0, 0)
             r2.setSpacing(6)
@@ -432,7 +557,7 @@ class GameLibraryCard(QFrame):
             r2.addStretch(1)
             col.addLayout(r2)
 
-            # Fila 3: Metadato de actividad + Botón ▶ Jugar siempre visible
+            # Fila 3: Metadato de actividad + Botón de acción siempre visible
             r3 = QHBoxLayout()
             r3.setContentsMargins(0, 0, 0, 0)
             r3.setSpacing(8)
@@ -440,14 +565,16 @@ class GameLibraryCard(QFrame):
             r3.addWidget(self.btn_play, alignment=Qt.AlignVCenter | Qt.AlignRight)
             col.addLayout(r3)
 
-            row.addLayout(col, stretch=1)
-
     def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton:
+        if self._playable and event.button() == Qt.LeftButton:
             child = self.childAt(event.position().toPoint())
             if not isinstance(child, QPushButton):
                 self.clicked.emit(self.console_id, self.game_id)
         super().mouseReleaseEvent(event)
+
+    def set_activity_text(self, text: str) -> None:
+        self._activity_text = (text or "").strip() or "Sin partidas aún"
+        self._lbl_activity.setText(self._activity_text)
 
     def set_favorite(self, is_favorite: bool) -> None:
         self._is_favorite = bool(is_favorite)
@@ -462,7 +589,8 @@ class GameLibraryCard(QFrame):
             self.btn_favorite.setStyleSheet(
                 f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
                 f"color: {COLORS['danger']}; border: 1px solid {COLORS['border']}; "
-                "border-radius: 8px; font-size: 16px; font-weight: 700; padding: 0px; } "
+                "border-radius: 10px; font-size: 18px; font-weight: 700; padding: 0px; "
+                "min-width: 44px; min-height: 44px; } "
                 f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
                 f"border-color: {COLORS['danger']}; }} "
                 f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
@@ -471,17 +599,20 @@ class GameLibraryCard(QFrame):
             self.btn_favorite.setStyleSheet(
                 "QPushButton { background-color: transparent; "
                 f"color: {COLORS['text_muted']}; border: 1px solid transparent; "
-                "border-radius: 8px; font-size: 16px; font-weight: 700; padding: 0px; } "
+                "border-radius: 10px; font-size: 18px; font-weight: 700; padding: 0px; "
+                "min-width: 44px; min-height: 44px; } "
                 f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; "
                 f"color: {COLORS['text_primary']}; border-color: {COLORS['border']}; }} "
                 f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
             )
 
     def apply_theme(self) -> None:
+        self._console_color = get_console_color(self.console_id)
+        hover_border = COLORS["border_strong"] if self._playable else COLORS["border"]
         self.setStyleSheet(
             f"QFrame#gameLibraryCard {{ background-color: {COLORS['bg_surface']}; "
             f"border: 1px solid {COLORS['border']}; border-radius: 12px; }} "
-            f"QFrame#gameLibraryCard:hover {{ border-color: {COLORS['border_strong']}; }}"
+            f"QFrame#gameLibraryCard:hover {{ border-color: {hover_border}; }}"
         )
         self._stripe.setStyleSheet(
             f"background-color: {self._console_color}; border: none; "
@@ -491,32 +622,41 @@ class GameLibraryCard(QFrame):
             f"background-color: {hex_to_rgba(self._console_color, 0.14)}; "
             f"color: {self._console_color}; "
             f"border: 1px solid {hex_to_rgba(self._console_color, 0.38)}; "
-            "border-radius: 10px; font-size: 20px; font-weight: 800;"
+            "border-radius: 10px; font-size: 19px; font-weight: 800;"
         )
         self._lbl_title.setStyleSheet(
             f"color: {COLORS['text_primary']}; font-size: 14.5px; font-weight: 700; "
             "border: none; background: transparent;"
         )
         self._lbl_console_chip.setStyleSheet(
-            f"background-color: {hex_to_rgba(self._console_color, 0.14)}; "
-            f"color: {COLORS['text_primary']}; "
-            f"border: 1px solid {hex_to_rgba(self._console_color, 0.42)}; "
-            "border-radius: 99px; padding: 1px 9px; font-size: 11.5px; font-weight: 700;"
+            "background-color: transparent; "
+            f"color: {COLORS['text_secondary']}; "
+            f"border: 1px solid {COLORS['border']}; "
+            "border-radius: 12px; padding: 0px 10px; "
+            "min-height: 24px; max-height: 26px; font-size: 12px; font-weight: 600;"
         )
         self._lbl_status_chip.setStyleSheet(tag_stylesheet(self._status_kind))
         self._lbl_activity.setStyleSheet(
             f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 500; "
             "border: none; background: transparent;"
         )
-        self.btn_play.setStyleSheet(
-            f"QPushButton {{ background-color: {COLORS['accent']}; "
-            f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
-            "border-radius: 9px; padding: 5px 14px; font-size: 13px; font-weight: 700; "
-            "min-height: 30px; } "
-            f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
-            f"border-color: {COLORS['accent_hover']}; }} "
-            f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
-        )
+        if self._playable:
+            self.btn_play.setStyleSheet(
+                f"QPushButton {{ background-color: {COLORS['accent']}; "
+                f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
+                "border-radius: 9px; padding: 5px 14px; font-size: 13px; font-weight: 700; "
+                "min-height: 30px; } "
+                f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
+                f"border-color: {COLORS['accent_hover']}; }} "
+                f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
+            )
+        else:
+            self.btn_play.setStyleSheet(
+                f"QPushButton {{ background-color: {COLORS['disabled_bg']}; "
+                f"color: {COLORS['disabled_text']}; border: 1px solid {COLORS['disabled_border']}; "
+                "border-radius: 9px; padding: 5px 12px; font-size: 12.5px; font-weight: 600; "
+                "min-height: 30px; }"
+            )
         self._apply_favorite_style()
 
 
@@ -544,6 +684,7 @@ class LibraryView(QWidget):
         self._selected_console: str = "prototipo"
         self._status_filter: str = "all"   # "all" | "ok" | "no"
         self._view_mode: str = "grid"      # "grid" | "list"
+        self._section_bars: list[tuple[QFrame, str]] = []
         self._section_title_labels: list[QLabel] = []
         self._section_badges: list[tuple[QLabel, str]] = []
         self._cards: list[GameLibraryCard] = []
@@ -604,7 +745,7 @@ class LibraryView(QWidget):
         jump_row.addStretch(1)
         cv.addLayout(jump_row)
 
-        # Barra de herramientas: buscador + filtro de estado + conmutador Cuadrícula / Lista
+        # Barra de herramientas: buscador + filtro de estado | divisor 1 px | conmutador Cuadrícula / Lista
         toolbar = QHBoxLayout()
         toolbar.setContentsMargins(0, 2, 0, 2)
         toolbar.setSpacing(10)
@@ -631,6 +772,12 @@ class LibraryView(QWidget):
             self._status_filter_btns[key] = btn
             status_wrap.addWidget(btn)
         toolbar.addLayout(status_wrap)
+
+        # Divisor vertical de 1 px entre filtros de estado y selector de vista
+        self._toolbar_divider = QFrame(container)
+        self._toolbar_divider.setObjectName("libraryToolbarDivider")
+        self._toolbar_divider.setFixedSize(1, 24)
+        toolbar.addWidget(self._toolbar_divider, alignment=Qt.AlignVCenter)
 
         # Conmutador de vista: Cuadrícula / Lista
         view_wrap = QHBoxLayout()
@@ -675,20 +822,23 @@ class LibraryView(QWidget):
         self.refresh()
 
     def _pill_styles(self) -> tuple[str, str]:
+        accent_bg_soft = hex_to_rgba(COLORS["accent"], 0.15)
+        accent_bg_hover = hex_to_rgba(COLORS["accent"], 0.22)
+        accent_border_soft = hex_to_rgba(COLORS["accent"], 0.45)
         selected_css = (
-            f"QPushButton {{ background-color: {COLORS['accent']}; "
-            f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
+            f"QPushButton {{ background-color: {accent_bg_soft}; "
+            f"color: {COLORS['accent']}; border: 1px solid {accent_border_soft}; "
             "border-radius: 99px; padding: 6px 14px; font-size: 13px; font-weight: 700; } "
-            f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
-            f"border-color: {COLORS['accent_hover']}; }} "
-            f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
+            f"QPushButton:hover {{ background-color: {accent_bg_hover}; "
+            f"border-color: {COLORS['accent']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
         )
         idle_css = (
             f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
             f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; "
             "border-radius: 99px; padding: 6px 14px; font-size: 13px; font-weight: 600; } "
             f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
-            f"border-color: {COLORS['accent']}; }} "
+            f"border-color: {COLORS['border_strong']}; }} "
             f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
         )
         return selected_css, idle_css
@@ -710,6 +860,9 @@ class LibraryView(QWidget):
             btn.setChecked(is_sel)
             btn.setStyleSheet(selected_css if is_sel else idle_css)
 
+        self._toolbar_divider.setStyleSheet(
+            f"background-color: {COLORS['border']}; border: none;"
+        )
         self.search_input.setStyleSheet(
             f"QLineEdit {{ background-color: {COLORS['bg_surface']}; "
             f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; "
@@ -739,6 +892,10 @@ class LibraryView(QWidget):
     def apply_theme(self) -> None:
         style_scroll_area(self.scroll, self._content)
         self._apply_controls_styles()
+        for bar, cid in self._section_bars:
+            bar.setStyleSheet(
+                f"background-color: {get_console_color(cid)}; border-radius: 2px; border: none;"
+            )
         for lbl_c in self._section_title_labels:
             lbl_c.setStyleSheet(
                 f"font-size: 16.5px; font-weight: 700; color: {COLORS['text_primary']};"
@@ -780,6 +937,7 @@ class LibraryView(QWidget):
                 w.hide()
                 w.deleteLater()
         self._section_widgets.clear()
+        self._section_bars.clear()
         self._section_title_labels.clear()
         self._section_badges.clear()
         self._cards.clear()
@@ -791,32 +949,35 @@ class LibraryView(QWidget):
         total_visible = 0
 
         for cid in ("prototipo", "atari2600", "nes", "snes", "genesis"):
-            items: list[tuple[str, str, str, str]] = []  # (game_id, title, status_label, status_kind)
+            # (game_id, title, status_label, status_kind, playable)
+            items: list[tuple[str, str, str, str, bool]] = []
             if cid == "prototipo":
                 for d in MINIGAME_CATALOG:
-                    items.append((d.id, d.title, "Probado y aprobado", "ok"))
+                    items.append((d.id, d.title, "Probado y aprobado", "ok", True))
             else:
                 for rom in self._roms_by_console.get(cid, []):
                     lbl, kind = _rom_status_badge(rom.verification_status)
-                    items.append((f"rom:{rom.title.lower()}", format_rom_title(rom.title), lbl, kind))
+                    items.append(
+                        (f"rom:{rom.title.lower()}", format_rom_title(rom.title), lbl, kind, True)
+                    )
                 for cat in get_console_catalog(cid):
                     if cat.status == VerificationStatus.PROBADO_Y_APROBADO:
-                        items.append((cat.id, cat.title, "Probado y aprobado", "ok"))
+                        items.append((cat.id, cat.title, "Probado y aprobado", "ok", False))
                     elif cat.status == VerificationStatus.NO_VERIFICADO:
-                        items.append((cat.id, cat.title, "Sin probar", "no"))
+                        items.append((cat.id, cat.title, "Sin probar", "no", False))
 
             cname = CONSOLE_DISPLAY_TITLES[cid]
             cname_low = cname.lower()
 
-            filtered: list[tuple[str, str, str, str]] = []
-            for gid, gtitle, slabel, skind in items:
+            filtered: list[tuple[str, str, str, str, bool]] = []
+            for gid, gtitle, slabel, skind, playable in items:
                 if self._status_filter == "ok" and skind != "ok":
                     continue
                 if self._status_filter == "no" and skind != "no":
                     continue
                 if query and (query not in gtitle.lower()) and (query not in cname_low):
                     continue
-                filtered.append((gid, gtitle, slabel, skind))
+                filtered.append((gid, gtitle, slabel, skind, playable))
 
             if (query or self._status_filter != "all") and not filtered:
                 continue
@@ -835,6 +996,7 @@ class LibraryView(QWidget):
             bar.setStyleSheet(
                 f"background-color: {get_console_color(cid)}; border-radius: 2px; border: none;"
             )
+            self._section_bars.append((bar, cid))
             hdr.addWidget(bar)
 
             lbl_c = QLabel(cname, sec)
@@ -844,7 +1006,7 @@ class LibraryView(QWidget):
             self._section_title_labels.append(lbl_c)
             hdr.addWidget(lbl_c)
 
-            ok_n = sum(1 for _, _, _, k in filtered if k == "ok")
+            ok_n = sum(1 for _, _, _, k, _ in filtered if k == "ok")
             badge_kind = "ok" if ok_n else "no"
             badge = QLabel(f"{ok_n}/{len(filtered)} listos", sec)
             badge.setStyleSheet(tag_stylesheet(badge_kind))
@@ -861,7 +1023,7 @@ class LibraryView(QWidget):
                 list_lay = QVBoxLayout()
                 list_lay.setContentsMargins(0, 0, 0, 0)
                 list_lay.setSpacing(10)
-                for gid, gtitle, slabel, skind in filtered:
+                for gid, gtitle, slabel, skind, playable in filtered:
                     is_fav = (
                         self._library.is_favorite(cid, gid) if self._library is not None else False
                     )
@@ -875,6 +1037,7 @@ class LibraryView(QWidget):
                         status_kind=skind,
                         activity_text=act_text,
                         is_favorite=is_fav,
+                        playable=playable,
                         view_mode="list",
                         parent=sec,
                     )
@@ -884,12 +1047,10 @@ class LibraryView(QWidget):
                     list_lay.addWidget(card)
                 sv.addLayout(list_lay)
             else:
-                grid = QGridLayout()
-                grid.setContentsMargins(0, 0, 0, 0)
-                grid.setSpacing(12)
-                for col in range(2):
-                    grid.setColumnStretch(col, 1)
-                for idx, (gid, gtitle, slabel, skind) in enumerate(filtered):
+                flow_host = QWidget(sec)
+                flow_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+                flow = FlowCardLayout(flow_host, h_spacing=12, v_spacing=12)
+                for gid, gtitle, slabel, skind, playable in filtered:
                     is_fav = (
                         self._library.is_favorite(cid, gid) if self._library is not None else False
                     )
@@ -903,14 +1064,15 @@ class LibraryView(QWidget):
                         status_kind=skind,
                         activity_text=act_text,
                         is_favorite=is_fav,
+                        playable=playable,
                         view_mode="grid",
-                        parent=sec,
+                        parent=flow_host,
                     )
                     card.clicked.connect(self.open_game_requested.emit)
                     card.favorite_clicked.connect(self._on_fav_clicked)
                     self._cards.append(card)
-                    grid.addWidget(card, idx // 2, idx % 2)
-                sv.addLayout(grid)
+                    flow.addWidget(card)
+                sv.addWidget(flow_host)
 
             self._sections_layout.addWidget(sec)
             self._section_widgets[cid] = sec

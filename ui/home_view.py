@@ -10,6 +10,7 @@ from typing import Mapping, Optional, Sequence
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -21,43 +22,212 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from catalog.catalogo import get_console_catalog
+from catalog.catalogo import VerificationStatus, get_console_catalog
+from catalog.consolas import CONTROL_PROTOTIPO, get_controller_profile
 from emulator.retroarch import RETRO_CONSOLE_IDS, RetroArchStatus, RomEntry
 from games import MINIGAME_CATALOG, ScoreStore
 from recognition.library import ConfigurationLibrary
+from ui.library_view import (
+    FlowCardLayout,
+    GameLibraryCard,
+    collect_activity_index,
+    format_activity_metadata,
+    hex_to_rgba,
+)
 from ui.theme.layout import (
     COLORS,
     CONSOLE_DISPLAY_TITLES,
     LAYOUT,
+    console_accent_color,
     format_rom_title,
     render_console_silhouette_pixmap,
     style_scroll_area,
     tag_stylesheet,
 )
-from ui.widgets.console_card import GameCoverCard
 
 
-_HOME_CONSOLE_COLORS: dict[str, str] = {
-    "prototipo": "#10B981",
-    "atari2600": "#F59E0B",
-    "nes": "#EF4444",
-    "snes": "#6366F1",
-    "genesis": "#3B82F6",
-}
+class _ConsoleControlDialog(QDialog):
+    """Diálogo accesible para inspeccionar la distribución de botones y catálogo de una consola."""
 
+    open_games_requested = Signal(str)
 
-def _hex_to_rgba(hex_color: str, alpha: float) -> str:
-    h = hex_color.lstrip("#")
-    if len(h) != 6:
-        return f"rgba(99, 102, 241, {alpha:.2f})"
-    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-    return f"rgba({r}, {g}, {b}, {alpha:.2f})"
+    def __init__(
+        self,
+        console_id: str,
+        *,
+        gesture_labels: Optional[Mapping[str, str]] = None,
+        local_roms: Sequence[RomEntry] = (),
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._console_id = console_id
+        self._accent_hex = console_accent_color(console_id)
+        cname = CONSOLE_DISPLAY_TITLES.get(console_id, console_id.upper())
+        self.setWindowTitle(f"Control y catálogo — {cname}")
+        self.setMinimumWidth(520)
+        self.setMaximumWidth(640)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(14)
+
+        # Cabecera con silueta y nombre
+        hdr = QHBoxLayout()
+        hdr.setSpacing(12)
+
+        lbl_icon = QLabel(self)
+        lbl_icon.setFixedSize(68, 44)
+        lbl_icon.setAlignment(Qt.AlignCenter)
+        lbl_icon.setStyleSheet(
+            f"background-color: {hex_to_rgba(self._accent_hex, 0.14)}; "
+            f"border: 1px solid {hex_to_rgba(self._accent_hex, 0.38)}; "
+            "border-radius: 10px;"
+        )
+        lbl_icon.setPixmap(
+            render_console_silhouette_pixmap(
+                console_id, width=54, height=32, color=self._accent_hex
+            )
+        )
+        hdr.addWidget(lbl_icon, alignment=Qt.AlignVCenter)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        lbl_t = QLabel(cname, self)
+        lbl_t.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 18px; font-weight: 800; border: none;"
+        )
+        title_col.addWidget(lbl_t)
+        lbl_s = QLabel("Distribución de entradas del control y catálogo disponible.", self)
+        lbl_s.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px; border: none;")
+        title_col.addWidget(lbl_s)
+        hdr.addLayout(title_col, stretch=1)
+        root.addLayout(hdr)
+
+        # Distribución de entradas del control
+        lbl_ctrl = QLabel("Entradas del control", self)
+        lbl_ctrl.setProperty("role", "section")
+        root.addWidget(lbl_ctrl)
+
+        try:
+            ctrl = get_controller_profile(console_id)
+            btn_names = list(ctrl.button_names)
+        except Exception:
+            btn_names = list(CONTROL_PROTOTIPO.button_names)
+
+        labels_map = dict(gesture_labels or {})
+        ctrl_frame = QFrame(self)
+        ctrl_frame.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_surface']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        cf_grid = QGridLayout(ctrl_frame)
+        cf_grid.setContentsMargins(14, 12, 14, 12)
+        cf_grid.setSpacing(8)
+        for idx, bname in enumerate(btn_names):
+            assigned = labels_map.get(bname, "")
+            row_w = QFrame(ctrl_frame)
+            row_w.setStyleSheet(
+                f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+                f"border: 1px solid {COLORS['border']}; border-radius: 8px; }}"
+            )
+            rl = QHBoxLayout(row_w)
+            rl.setContentsMargins(10, 6, 10, 6)
+            rl.setSpacing(8)
+            lbl_b = QLabel(str(bname), row_w)
+            lbl_b.setStyleSheet(
+                f"color: {COLORS['text_primary']}; font-size: 13px; font-weight: 700; border: none;"
+            )
+            lbl_g = QLabel(assigned if assigned else "Sin gesto", row_w)
+            lbl_g.setStyleSheet(
+                f"color: {COLORS['accent'] if assigned else COLORS['text_muted']}; "
+                "font-size: 12.5px; font-weight: 600; border: none;"
+            )
+            rl.addWidget(lbl_b)
+            rl.addStretch(1)
+            rl.addWidget(lbl_g)
+            cf_grid.addWidget(row_w, idx // 2, idx % 2)
+        root.addWidget(ctrl_frame)
+
+        # Catálogo / ROMs
+        lbl_cat = QLabel("Catálogo de juegos", self)
+        lbl_cat.setProperty("role", "section")
+        root.addWidget(lbl_cat)
+
+        cat_frame = QFrame(self)
+        cat_frame.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_surface']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        cat_lay = QVBoxLayout(cat_frame)
+        cat_lay.setContentsMargins(14, 12, 14, 12)
+        cat_lay.setSpacing(6)
+
+        entries_summary: list[tuple[str, str, str]] = []
+        if console_id == "prototipo":
+            for d in MINIGAME_CATALOG:
+                entries_summary.append((d.title, "Probado y aprobado", "ok"))
+        else:
+            for rom in local_roms:
+                entries_summary.append((format_rom_title(rom.title), "Archivo local", "ok"))
+            for entry in get_console_catalog(console_id):
+                if entry.status == VerificationStatus.PROBADO_Y_APROBADO:
+                    entries_summary.append((entry.title, "Probado y aprobado", "ok"))
+                elif entry.status == VerificationStatus.NO_VERIFICADO:
+                    entries_summary.append((entry.title, "Sin probar", "no"))
+
+        if entries_summary:
+            for title, status_txt, kind in entries_summary[:8]:
+                er = QHBoxLayout()
+                er.setSpacing(8)
+                lt = QLabel(title, cat_frame)
+                lt.setStyleSheet(
+                    f"color: {COLORS['text_primary']}; font-size: 13px; font-weight: 600; border: none;"
+                )
+                ls = QLabel(status_txt, cat_frame)
+                ls.setFixedHeight(24)
+                ls.setAlignment(Qt.AlignCenter)
+                ls.setStyleSheet(tag_stylesheet(kind))
+                er.addWidget(lt, stretch=1)
+                er.addWidget(ls)
+                cat_lay.addLayout(er)
+            if len(entries_summary) > 8:
+                more = QLabel(f"+ {len(entries_summary) - 8} juegos más en Biblioteca.", cat_frame)
+                more.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px; border: none;")
+                cat_lay.addWidget(more)
+        else:
+            empty = QLabel("Sin títulos registrados aún para esta consola.", cat_frame)
+            empty.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px; border: none;")
+            cat_lay.addWidget(empty)
+        root.addWidget(cat_frame)
+
+        # Botones inferiores
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_close = QPushButton("Cerrar", self)
+        btn_close.setProperty("variant", "ghost")
+        btn_close.setMinimumHeight(44)
+        btn_close.setCursor(Qt.PointingHandCursor)
+        btn_close.clicked.connect(self.reject)
+        btn_row.addWidget(btn_close)
+
+        btn_open = QPushButton("Ver juegos", self)
+        btn_open.setProperty("variant", "primary")
+        btn_open.setMinimumHeight(44)
+        btn_open.setCursor(Qt.PointingHandCursor)
+        btn_open.clicked.connect(self._on_open_games)
+        btn_row.addWidget(btn_open)
+        root.addLayout(btn_row)
+
+    def _on_open_games(self) -> None:
+        self.open_games_requested.emit(self._console_id)
+        self.accept()
 
 
 class _HomeConsoleCard(QFrame):
-    """Tarjeta de consola para Inicio con color identificativo fijo y botón legible «Ver control»."""
+    """Tarjeta de consola para Inicio con color fijo, botón principal «Ver juegos» y secundario «Ver control»."""
 
     clicked = Signal(str)
+    inspect_control_requested = Signal(str)
 
     def __init__(
         self,
@@ -72,7 +242,7 @@ class _HomeConsoleCard(QFrame):
         self._local_roms_count = 0
         self._gesture_count = 0
         self._catalog_count = len(get_console_catalog(console_id))
-        self._accent_hex = _HOME_CONSOLE_COLORS.get(console_id, "#6366F1")
+        self._accent_hex = console_accent_color(console_id)
 
         self.setObjectName("homeConsoleCard")
         self.setCursor(Qt.PointingHandCursor)
@@ -123,14 +293,29 @@ class _HomeConsoleCard(QFrame):
 
         bv.addStretch(1)
 
-        # Botón legible «Ver control» (>= 44 px de altura mínima)
+        # Fila de acciones: botón principal «Ver juegos» + botón secundario «Ver control»
+        actions_row = QHBoxLayout()
+        actions_row.setContentsMargins(0, 2, 0, 0)
+        actions_row.setSpacing(8)
+
+        self.btn_view_games = QPushButton("Ver juegos", body)
+        self.btn_view_games.setCursor(Qt.PointingHandCursor)
+        self.btn_view_games.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.btn_view_games.setMinimumHeight(44)
+        self.btn_view_games.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_view_games.clicked.connect(lambda: self.clicked.emit(self.console_id))
+        actions_row.addWidget(self.btn_view_games, stretch=1)
+
         self.btn_view_control = QPushButton("Ver control", body)
         self.btn_view_control.setCursor(Qt.PointingHandCursor)
         self.btn_view_control.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_view_control.setMinimumHeight(44)
         self.btn_view_control.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.btn_view_control.clicked.connect(lambda: self.clicked.emit(self.console_id))
-        bv.addWidget(self.btn_view_control)
+        self.btn_view_control.clicked.connect(
+            lambda: self.inspect_control_requested.emit(self.console_id)
+        )
+        actions_row.addWidget(self.btn_view_control, stretch=1)
+        bv.addLayout(actions_row)
 
         lay.addWidget(body, stretch=1)
         self._refresh_labels()
@@ -173,6 +358,7 @@ class _HomeConsoleCard(QFrame):
         self._lbl_status.setStyleSheet(tag_stylesheet("ok" if self._configured else "no"))
 
     def apply_theme(self) -> None:
+        self._accent_hex = console_accent_color(self.console_id)
         self.setStyleSheet(
             f"QFrame#homeConsoleCard {{ background-color: {COLORS['bg_surface']}; "
             f"border: 1px solid {COLORS['border']}; border-radius: 14px; }} "
@@ -183,8 +369,8 @@ class _HomeConsoleCard(QFrame):
             "border-top-left-radius: 13px; border-top-right-radius: 13px;"
         )
         self._lbl_icon.setStyleSheet(
-            f"background-color: {_hex_to_rgba(self._accent_hex, 0.14)}; "
-            f"border: 1px solid {_hex_to_rgba(self._accent_hex, 0.35)}; "
+            f"background-color: {hex_to_rgba(self._accent_hex, 0.14)}; "
+            f"border: 1px solid {hex_to_rgba(self._accent_hex, 0.35)}; "
             "border-radius: 10px;"
         )
         self._lbl_icon.setPixmap(
@@ -200,12 +386,21 @@ class _HomeConsoleCard(QFrame):
             f"color: {COLORS['text_muted']}; font-size: 12.5px; font-weight: 500; "
             "border: none; background: transparent;"
         )
-        self.btn_view_control.setStyleSheet(
-            f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
-            f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border_strong']}; "
-            "border-radius: 10px; padding: 8px 14px; font-size: 13.5px; font-weight: 700; "
+        self.btn_view_games.setStyleSheet(
+            f"QPushButton {{ background-color: {COLORS['accent']}; "
+            f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
+            "border-radius: 10px; padding: 8px 10px; font-size: 13px; font-weight: 700; "
             "min-height: 44px; } "
-            f"QPushButton:hover {{ background-color: {COLORS['accent_soft']}; "
+            f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
+            f"border-color: {COLORS['accent_hover']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
+        )
+        self.btn_view_control.setStyleSheet(
+            f"QPushButton {{ background-color: transparent; "
+            f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border_strong']}; "
+            "border-radius: 10px; padding: 8px 10px; font-size: 13px; font-weight: 600; "
+            "min-height: 44px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; "
             f"border-color: {COLORS['accent']}; color: {COLORS['text_primary']}; }} "
             f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
         )
@@ -233,6 +428,7 @@ class HomeView(QWidget):
     open_console_requested = Signal(str)       # console_id
     open_game_requested = Signal(str, str)     # (console_id, game_id)
     favorite_toggled = Signal(str, str)        # (console_id, game_id)
+    inspect_control_requested = Signal(str)    # console_id
 
     def __init__(
         self,
@@ -248,7 +444,7 @@ class HomeView(QWidget):
         self._general_status: dict[str, bool] = {}
         self._gesture_labels_by_console: dict[str, dict[str, str]] = {}
         self._console_cards: dict[str, _HomeConsoleCard] = {}
-        self._minigame_cards: dict[str, GameCoverCard] = {}
+        self._minigame_cards: dict[str, GameLibraryCard] = {}
         self._recent_played: Optional[tuple[float, str, str, str, str]] = None  # (ts, cid, gid, title, profile)
         self._continue_target: tuple[str, str] = (
             "prototipo",
@@ -341,12 +537,13 @@ class HomeView(QWidget):
         lbl_sub.setProperty("role", "subtitle")
         cv.addWidget(lbl_sub)
 
-        # 1. Las 4 tarjetas de consolas con color fijo y botón legible «Ver control»
+        # 1. Las 4 tarjetas de consolas con color fijo, botón «Ver juegos» y secundario «Ver control»
         con_grid = QGridLayout()
         con_grid.setSpacing(16)
         for idx, cid in enumerate(("atari2600", "nes", "snes", "genesis")):
             card = _HomeConsoleCard(cid, configured=False, parent=container)
             card.clicked.connect(self.open_console_requested.emit)
+            card.inspect_control_requested.connect(self._on_inspect_control_clicked)
             self._console_cards[cid] = card
             con_grid.addWidget(card, 0, idx)
         cv.addLayout(con_grid)
@@ -361,7 +558,7 @@ class HomeView(QWidget):
         self.proto_card = _ClickablePanel(container)
         self.proto_card.setObjectName("protoCard")
         self.proto_card.setMinimumWidth(560)
-        self.proto_card.setMaximumWidth(780)
+        self.proto_card.setMaximumWidth(820)
         self.proto_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.proto_card.clicked.connect(lambda: self.open_console_requested.emit("prototipo"))
         pv = QHBoxLayout(self.proto_card)
@@ -374,29 +571,52 @@ class HomeView(QWidget):
         pv.addWidget(self._lbl_proto_icon, alignment=Qt.AlignVCenter)
 
         p_txt = QVBoxLayout()
-        p_txt.setSpacing(3)
+        p_txt.setSpacing(4)
+        proto_title_row = QHBoxLayout()
+        proto_title_row.setContentsMargins(0, 0, 0, 0)
+        proto_title_row.setSpacing(8)
         self._lbl_proto_name = QLabel("Control cuadrado", self.proto_card)
-        p_txt.addWidget(self._lbl_proto_name)
-        self.lbl_proto_sub = QLabel("4 direcciones + A + Start · 5 minijuegos", self.proto_card)
+        proto_title_row.addWidget(self._lbl_proto_name)
+        self._lbl_proto_status = QLabel("Sin configurar", self.proto_card)
+        self._lbl_proto_status.setFixedHeight(25)
+        self._lbl_proto_status.setAlignment(Qt.AlignCenter)
+        self._lbl_proto_status.setFocusPolicy(Qt.NoFocus)
+        proto_title_row.addWidget(self._lbl_proto_status)
+        proto_title_row.addStretch(1)
+        p_txt.addLayout(proto_title_row)
+
+        self.lbl_proto_sub = QLabel(
+            "6 entradas: 4 direcciones, A y Start", self.proto_card
+        )
         self.lbl_proto_sub.setWordWrap(True)
         self.lbl_proto_sub.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         p_txt.addWidget(self.lbl_proto_sub)
         pv.addLayout(p_txt, stretch=1)
 
+        self.btn_proto_games = QPushButton("Ver juegos", self.proto_card)
+        self.btn_proto_games.setCursor(Qt.PointingHandCursor)
+        self.btn_proto_games.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.btn_proto_games.setMinimumHeight(44)
+        self.btn_proto_games.setMinimumWidth(118)
+        self.btn_proto_games.clicked.connect(
+            lambda: self.open_console_requested.emit("prototipo")
+        )
+        pv.addWidget(self.btn_proto_games, alignment=Qt.AlignVCenter)
+
         self.btn_proto_control = QPushButton("Ver control", self.proto_card)
         self.btn_proto_control.setCursor(Qt.PointingHandCursor)
         self.btn_proto_control.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_proto_control.setMinimumHeight(44)
-        self.btn_proto_control.setMinimumWidth(132)
+        self.btn_proto_control.setMinimumWidth(118)
         self.btn_proto_control.clicked.connect(
-            lambda: self.open_console_requested.emit("prototipo")
+            lambda: self._on_inspect_control_clicked("prototipo")
         )
         pv.addWidget(self.btn_proto_control, alignment=Qt.AlignVCenter)
         proto_row.addWidget(self.proto_card)
         proto_row.addStretch()
         cv.addLayout(proto_row)
 
-        # 3. Minijuegos (cuadrícula de los 5 Minijuegos propios)
+        # 3. Minijuegos (reutiliza GameLibraryCard con el color fijo de Control cuadrado)
         lbl_mini_sec = QLabel("Minijuegos", container)
         lbl_mini_sec.setProperty("role", "section")
         lbl_mini_sec.setContentsMargins(0, 14, 0, 0)
@@ -409,24 +629,27 @@ class HomeView(QWidget):
         lbl_mini_sub.setProperty("role", "subtitle")
         cv.addWidget(lbl_mini_sub)
 
-        mini_grid = QGridLayout()
-        mini_grid.setSpacing(14)
-        for idx, desc in enumerate(MINIGAME_CATALOG):
-            card = GameCoverCard(
+        self._mini_host = QWidget(container)
+        self._mini_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._mini_flow = FlowCardLayout(self._mini_host, h_spacing=12, v_spacing=12)
+        for desc in MINIGAME_CATALOG:
+            card = GameLibraryCard(
                 console_id="prototipo",
                 game_id=desc.id,
                 title=desc.title,
                 status_label="Probado y aprobado",
                 status_kind="ok",
-                color_index=idx,
+                activity_text="Sin partidas aún",
                 is_favorite=False,
-                parent=container,
+                playable=True,
+                view_mode="grid",
+                parent=self._mini_host,
             )
             card.clicked.connect(self.open_game_requested.emit)
             card.favorite_clicked.connect(self._on_fav_clicked)
             self._minigame_cards[desc.id] = card
-            mini_grid.addWidget(card, 0, idx)
-        cv.addLayout(mini_grid)
+            self._mini_flow.addWidget(card)
+        cv.addWidget(self._mini_host)
 
         center_row.addWidget(container, stretch=1000)
         center_row.addStretch(1)
@@ -437,6 +660,7 @@ class HomeView(QWidget):
         style_scroll_area(scroll, content)
         outer.addWidget(scroll)
         self._apply_inline_styles()
+        self._refresh_minigame_cards_activity()
         self._refresh_continue_card()
 
     def _apply_inline_styles(self) -> None:
@@ -476,21 +700,34 @@ class HomeView(QWidget):
             f"QFrame#protoCard:hover {{ border-color: {COLORS['accent']}; }}"
         )
         self._lbl_proto_icon.setPixmap(
-            render_console_silhouette_pixmap("prototipo", width=56, height=34, color=COLORS["success"])
+            render_console_silhouette_pixmap(
+                "prototipo", width=56, height=34, color=console_accent_color("prototipo")
+            )
         )
         self._lbl_proto_name.setStyleSheet(
             f"font-size: 16px; font-weight: 700; color: {COLORS['text_primary']}; border: none;"
         )
+        has_proto = bool(self._general_status.get("prototipo", False))
+        self._lbl_proto_status.setStyleSheet(tag_stylesheet("ok" if has_proto else "no"))
         self.lbl_proto_sub.setStyleSheet(
             f"font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; "
             f"color: {COLORS['text_muted']}; border: none;"
         )
-        self.btn_proto_control.setStyleSheet(
-            f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
-            f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border_strong']}; "
-            "border-radius: 10px; padding: 8px 16px; font-size: 13.5px; font-weight: 700; "
+        self.btn_proto_games.setStyleSheet(
+            f"QPushButton {{ background-color: {COLORS['accent']}; "
+            f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
+            "border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 700; "
             "min-height: 44px; } "
-            f"QPushButton:hover {{ background-color: {COLORS['accent_soft']}; "
+            f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
+            f"border-color: {COLORS['accent_hover']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
+        )
+        self.btn_proto_control.setStyleSheet(
+            f"QPushButton {{ background-color: transparent; "
+            f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border_strong']}; "
+            "border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 600; "
+            "min-height: 44px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; "
             f"border-color: {COLORS['accent']}; color: {COLORS['text_primary']}; }} "
             f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
         )
@@ -500,7 +737,20 @@ class HomeView(QWidget):
         self._apply_inline_styles()
         for card in self._console_cards.values():
             card.apply_theme()
+        for card in self._minigame_cards.values():
+            card.apply_theme()
         self._refresh_continue_card()
+
+    def _on_inspect_control_clicked(self, console_id: str) -> None:
+        self.inspect_control_requested.emit(console_id)
+        dlg = _ConsoleControlDialog(
+            console_id,
+            gesture_labels=self._gesture_labels_by_console.get(console_id, {}),
+            local_roms=self._roms_by_console.get(console_id, ()),
+            parent=self,
+        )
+        dlg.open_games_requested.connect(self.open_console_requested.emit)
+        dlg.exec()
 
     def _on_continue_clicked(self) -> None:
         cid, gid = self._continue_target
@@ -579,6 +829,7 @@ class HomeView(QWidget):
 
     def refresh_continue_playing(self) -> None:
         """Actualiza la tarjeta «Continuar jugando» comparando marcas de tiempo reales."""
+        self._refresh_minigame_cards_activity()
         self._refresh_continue_card()
 
     @staticmethod
@@ -870,10 +1121,9 @@ class HomeView(QWidget):
                 gesture_labels=self._gesture_labels_by_console.get(cid, {}),
             )
         has_proto = bool(status_map.get("prototipo", False))
-        self.lbl_proto_sub.setText(
-            "4 direcciones + A + Start · 5 minijuegos"
-            + (" · configurada" if has_proto else "")
-        )
+        self._lbl_proto_status.setText("Configurada" if has_proto else "Sin configurar")
+        self._lbl_proto_status.setStyleSheet(tag_stylesheet("ok" if has_proto else "no"))
+        self.lbl_proto_sub.setText("6 entradas: 4 direcciones, A y Start")
         self._refresh_continue_card()
 
     def update_retroarch_summary(
@@ -890,7 +1140,20 @@ class HomeView(QWidget):
             )
         self._refresh_continue_card()
 
+    def _refresh_minigame_cards_activity(self) -> None:
+        activity_by_game, _ = collect_activity_index(
+            self.score_store, self._account_id, self._roms_by_console
+        )
+        for desc in MINIGAME_CATALOG:
+            card = self._minigame_cards.get(desc.id)
+            if card is not None:
+                last_ts, sess = activity_by_game.get(("prototipo", desc.id), (0.0, 0))
+                card.set_activity_text(
+                    format_activity_metadata(last_ts if last_ts > 0 else None, sess)
+                )
+
     def refresh_favorites(self) -> None:
+        self._refresh_minigame_cards_activity()
         if self._library is None:
             return
         for desc in MINIGAME_CATALOG:

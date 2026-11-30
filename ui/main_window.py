@@ -105,6 +105,50 @@ from ui.vision_service import VisionService
 from ui.widgets.avatar_wireframe import AvatarWireframeWidget
 
 
+class _SidebarToggleButton(QPushButton):
+    """Botón `☰` que solo muestra anillo de foco al navegar con teclado (`TabFocus`), nunca tras clic."""
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self.setObjectName("btnToggleCollapse")
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setAutoDefault(False)
+        self.setDefault(False)
+        self.setProperty("keyboardFocus", False)
+
+    def _set_keyboard_focus(self, active: bool) -> None:
+        val = bool(active)
+        if bool(self.property("keyboardFocus")) != val:
+            self.setProperty("keyboardFocus", val)
+            st = self.style()
+            if st is not None:
+                st.unpolish(self)
+                st.polish(self)
+            self.update()
+
+    def focusInEvent(self, event) -> None:
+        is_kb = event.reason() in (
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+        )
+        self._set_keyboard_focus(is_kb)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        self._set_keyboard_focus(False)
+        super().focusOutEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        self._set_keyboard_focus(False)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        self._set_keyboard_focus(False)
+        if self.hasFocus():
+            self.clearFocus()
+
+
 class _CollapsibleSidebarNav(QFrame):
     """Barra lateral colapsable (`232 px` <-> `68 px`) con iconos SVG uniformes y menú de perfil."""
 
@@ -204,7 +248,7 @@ class _CollapsibleSidebarNav(QFrame):
         bw_lay.addStretch(1)
         brand_row.addWidget(self._brand_wrap, stretch=1)
 
-        self.btn_toggle_collapse = QPushButton("", self)
+        self.btn_toggle_collapse = _SidebarToggleButton("", self)
         self.btn_toggle_collapse.setProperty("navBtn", True)
         self.btn_toggle_collapse.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_toggle_collapse.setCursor(Qt.PointingHandCursor)
@@ -214,12 +258,7 @@ class _CollapsibleSidebarNav(QFrame):
         )
         self.btn_toggle_collapse.setIconSize(QSize(20, 20))
         self.btn_toggle_collapse.setToolTip("Colapsar menú")
-        self.btn_toggle_collapse.setStyleSheet(
-            "QPushButton { background-color: transparent; border: 2px solid transparent; "
-            "border-radius: 10px; padding: 0px; } "
-            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; }} "
-            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
-        )
+        self.btn_toggle_collapse.setStyleSheet(self._toggle_collapse_stylesheet())
         self.btn_toggle_collapse.clicked.connect(self.toggle_collapsed)
         brand_row.addWidget(self.btn_toggle_collapse, alignment=Qt.AlignVCenter)
         root.addLayout(brand_row)
@@ -361,6 +400,22 @@ class _CollapsibleSidebarNav(QFrame):
             pos = self.btn_user_menu.mapToGlobal(QPoint(0, -menu_size.height() - 6))
         menu.exec(pos)
 
+    @staticmethod
+    def _toggle_collapse_stylesheet() -> str:
+        return (
+            "QPushButton#btnToggleCollapse { "
+            "background-color: transparent; border: 2px solid transparent; "
+            "border-radius: 10px; padding: 0px; outline: none; } "
+            f"QPushButton#btnToggleCollapse:hover {{ "
+            f"background-color: {COLORS['bg_elevated']}; border: 2px solid transparent; }} "
+            f"QPushButton#btnToggleCollapse:pressed {{ "
+            f"background-color: {COLORS['bg_card_hover']}; border: 2px solid transparent; }} "
+            "QPushButton#btnToggleCollapse:focus { "
+            "border: 2px solid transparent; outline: none; } "
+            f"QPushButton#btnToggleCollapse[keyboardFocus=\"true\"]:focus {{ "
+            f"border: 2px solid {COLORS['accent']}; outline: none; }}"
+        )
+
     def apply_theme(self) -> None:
         self.setStyleSheet(
             f"QFrame#_CollapsibleSidebarNav {{ background-color: {COLORS['bg_surface']}; "
@@ -373,12 +428,7 @@ class _CollapsibleSidebarNav(QFrame):
         self.btn_toggle_collapse.setIcon(
             render_svg_icon(SVG_ICONS["menu_toggle"], COLORS["text_muted"], 20)
         )
-        self.btn_toggle_collapse.setStyleSheet(
-            "QPushButton { background-color: transparent; border: 2px solid transparent; "
-            "border-radius: 10px; padding: 0px; } "
-            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; }} "
-            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
-        )
+        self.btn_toggle_collapse.setStyleSheet(self._toggle_collapse_stylesheet())
         for div in self._dividers:
             div.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
         for hdr_lbl in self._group_headers:

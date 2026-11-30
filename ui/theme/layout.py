@@ -94,6 +94,11 @@ DARK_COLORS: dict[str, str] = {
     "danger_text": "#FF453A",
     "continue_grad_0": "#171D2B",
     "continue_grad_1": "#162235",
+    "console_prototipo": "#10B981",
+    "console_atari2600": "#EC4899",
+    "console_nes": "#EF4444",
+    "console_snes": "#6366F1",
+    "console_genesis": "#3B82F6",
 }
 
 LIGHT_COLORS: dict[str, str] = {
@@ -135,6 +140,11 @@ LIGHT_COLORS: dict[str, str] = {
     "danger_text": "#B91C1C",
     "continue_grad_0": "#EBF2FC",
     "continue_grad_1": "#E2ECFA",
+    "console_prototipo": "#059669",
+    "console_atari2600": "#DB2777",
+    "console_nes": "#DC2626",
+    "console_snes": "#4F46E5",
+    "console_genesis": "#2563EB",
 }
 
 # Diccionario mutable compartido: se actualiza en caliente al alternar de tema
@@ -423,12 +433,28 @@ def format_rom_title(raw_name: str) -> str:
 
 # Degradados exactos de consolas según design_reference.html
 CONSOLE_GRADIENTS: dict[str, tuple[str, str]] = {
-    "atari2600": ("#7c2d12", "#1c0f08"),
+    "atari2600": ("#db2777", "#500724"),
     "nes": ("#6b7280", "#1f2937"),
     "snes": ("#6d28d9", "#1e1b4b"),
     "genesis": ("#1d4ed8", "#0b1330"),
     "prototipo": ("#0f766e", "#052e2b"),
 }
+
+
+def console_accent_color(console_id: str) -> str:
+    """Devuelve el color fijo adaptativo (Claro/Oscuro) de la consola indicada."""
+    cid = str(console_id or "").strip().lower()
+    key = f"console_{cid}"
+    if key in COLORS:
+        return COLORS[key]
+    fallback = {
+        "prototipo": "#059669" if get_active_theme() == "light" else "#10B981",
+        "atari2600": "#DB2777" if get_active_theme() == "light" else "#EC4899",
+        "nes": "#DC2626" if get_active_theme() == "light" else "#EF4444",
+        "snes": "#4F46E5" if get_active_theme() == "light" else "#6366F1",
+        "genesis": "#2563EB" if get_active_theme() == "light" else "#3B82F6",
+    }
+    return fallback.get(cid, COLORS["accent"])
 
 CONSOLE_DISPLAY_TITLES: dict[str, str] = {
     "atari2600": "Atari 2600",

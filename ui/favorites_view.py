@@ -1,4 +1,4 @@
-"""Vista Favoritos: fila «Continuar jugando», tarjetas ordenables y estado vacío accionable."""
+"""Vista Favoritos: fila «Continuar jugando» sin duplicados, tarjetas fluidas ordenables y estado vacío."""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ from typing import Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -22,10 +22,12 @@ from emulator.retroarch import RETRO_CONSOLE_IDS, RomEntry
 from games import MINIGAME_CATALOG, ScoreStore
 from recognition.library import ConfigurationLibrary
 from ui.library_view import (
+    FlowCardLayout,
     GameLibraryCard,
     _rom_status_badge,
     collect_activity_index,
     format_activity_metadata,
+    hex_to_rgba,
 )
 from ui.theme.layout import (
     COLORS,
@@ -36,7 +38,7 @@ from ui.theme.layout import (
 
 
 class FavoritesView(QWidget):
-    """Muestra historial reciente («Continuar jugando»), favoritos ordenables y estado vacío."""
+    """Muestra historial reciente no favorito («Continuar jugando»), favoritos ordenables y estado vacío."""
 
     open_game_requested = Signal(str, str)  # (console_id, game_id)
     favorite_toggled = Signal(str, str)     # (console_id, game_id)
@@ -98,7 +100,7 @@ class FavoritesView(QWidget):
         lbl_sub.setProperty("role", "subtitle")
         cv.addWidget(lbl_sub)
 
-        # 1. Fila destacada «Continuar jugando» (visible solo si hay historial reciente)
+        # 1. Fila destacada «Continuar jugando» (solo juegos recientes NO marcados como favoritos)
         self._continue_section = QWidget(container)
         cs_lay = QVBoxLayout(self._continue_section)
         cs_lay.setContentsMargins(0, 4, 0, 6)
@@ -108,12 +110,10 @@ class FavoritesView(QWidget):
         lbl_continue_sec.setProperty("role", "section")
         cs_lay.addWidget(lbl_continue_sec)
 
-        self._continue_grid = QGridLayout()
-        self._continue_grid.setContentsMargins(0, 0, 0, 0)
-        self._continue_grid.setSpacing(12)
-        self._continue_grid.setColumnStretch(0, 1)
-        self._continue_grid.setColumnStretch(1, 1)
-        cs_lay.addLayout(self._continue_grid)
+        self._continue_host = QWidget(self._continue_section)
+        self._continue_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._continue_flow = FlowCardLayout(self._continue_host, h_spacing=12, v_spacing=12)
+        cs_lay.addWidget(self._continue_host)
 
         self._continue_section.hide()
         cv.addWidget(self._continue_section)
@@ -150,11 +150,8 @@ class FavoritesView(QWidget):
         cv.addWidget(self._favs_header_wrap)
 
         self._grid_host = QWidget(container)
-        self._grid = QGridLayout(self._grid_host)
-        self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setSpacing(12)
-        self._grid.setColumnStretch(0, 1)
-        self._grid.setColumnStretch(1, 1)
+        self._grid_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._grid = FlowCardLayout(self._grid_host, h_spacing=12, v_spacing=12)
         cv.addWidget(self._grid_host)
 
         # 3. Estado vacío con texto guía y botón para explorar Biblioteca
@@ -207,20 +204,23 @@ class FavoritesView(QWidget):
         self.refresh()
 
     def _apply_inline_styles(self) -> None:
+        accent_bg_soft = hex_to_rgba(COLORS["accent"], 0.15)
+        accent_bg_hover = hex_to_rgba(COLORS["accent"], 0.22)
+        accent_border_soft = hex_to_rgba(COLORS["accent"], 0.45)
         selected_css = (
-            f"QPushButton {{ background-color: {COLORS['accent']}; "
-            f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
+            f"QPushButton {{ background-color: {accent_bg_soft}; "
+            f"color: {COLORS['accent']}; border: 1px solid {accent_border_soft}; "
             "border-radius: 99px; padding: 6px 14px; font-size: 13px; font-weight: 700; } "
-            f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
-            f"border-color: {COLORS['accent_hover']}; }} "
-            f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
+            f"QPushButton:hover {{ background-color: {accent_bg_hover}; "
+            f"border-color: {COLORS['accent']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
         )
         idle_css = (
             f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
             f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; "
             "border-radius: 99px; padding: 6px 14px; font-size: 13px; font-weight: 600; } "
             f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
-            f"border-color: {COLORS['accent']}; }} "
+            f"border-color: {COLORS['border_strong']}; }} "
             f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
         )
         for key, btn in self._sort_btns.items():
@@ -285,33 +285,35 @@ class FavoritesView(QWidget):
         self.favorite_toggled.emit(console_id, game_id)
         self.refresh()
 
-    def _resolve_game_info(self, console_id: str, game_id: str) -> tuple[str, str, str]:
-        """Devuelve `(título, status_label, status_kind)` para cualquier juego."""
+    def _resolve_game_info(
+        self, console_id: str, game_id: str
+    ) -> tuple[str, str, str, bool]:
+        """Devuelve `(título, status_label, status_kind, playable)` para cualquier juego."""
         if console_id == "prototipo":
             for d in MINIGAME_CATALOG:
                 if d.id == game_id:
-                    return d.title, "Probado y aprobado", "ok"
-            return game_id, "Probado y aprobado", "ok"
+                    return d.title, "Probado y aprobado", "ok", True
+            return game_id, "Probado y aprobado", "ok", True
 
         for rom in self._roms_by_console.get(console_id, []):
             if f"rom:{rom.title.lower()}" == game_id:
                 lbl, kind = _rom_status_badge(rom.verification_status)
-                return format_rom_title(rom.title), lbl, kind
+                return format_rom_title(rom.title), lbl, kind, True
 
         for entry in get_console_catalog(console_id):
             if entry.id == game_id:
                 if entry.status == VerificationStatus.PROBADO_Y_APROBADO:
-                    return entry.title, "Probado y aprobado", "ok"
+                    return entry.title, "Probado y aprobado", "ok", False
                 if entry.status == VerificationStatus.NO_VERIFICADO:
-                    return entry.title, "Sin probar", "no"
-                return entry.title, "Incompatible", "in"
+                    return entry.title, "Sin probar", "no", False
+                return entry.title, "Incompatible", "in", False
 
         if game_id.startswith("rom:"):
-            return format_rom_title(game_id[4:]), "Sin probar", "no"
-        return format_rom_title(game_id), "Sin probar", "no"
+            return format_rom_title(game_id[4:]), "Sin probar", "no", False
+        return format_rom_title(game_id), "Sin probar", "no", False
 
     @staticmethod
-    def _clear_layout(layout: QGridLayout) -> None:
+    def _clear_layout(layout: QLayout) -> None:
         while layout.count():
             item = layout.takeAt(0)
             w = item.widget()
@@ -320,7 +322,7 @@ class FavoritesView(QWidget):
                 w.deleteLater()
 
     def refresh(self) -> None:
-        self._clear_layout(self._continue_grid)
+        self._clear_layout(self._continue_flow)
         self._clear_layout(self._grid)
         self._cards.clear()
 
@@ -328,39 +330,9 @@ class FavoritesView(QWidget):
             self._score_store, self._account_id, self._roms_by_console
         )
 
-        # 1. Fila destacada «Continuar jugando» si existe historial reciente
-        recent_to_show = recent_list[:2]
-        if recent_to_show:
-            self._continue_section.show()
-            for idx, (ts, cid, gid, fallback_title) in enumerate(recent_to_show):
-                title, slabel, skind = self._resolve_game_info(cid, gid)
-                if not title:
-                    title = fallback_title
-                _, sess = activity_by_game.get((cid, gid), (ts, 1))
-                act_text = format_activity_metadata(ts if ts > 0 else None, sess)
-                is_fav = (
-                    self._library.is_favorite(cid, gid) if self._library is not None else False
-                )
-                card = GameLibraryCard(
-                    console_id=cid,
-                    game_id=gid,
-                    title=title,
-                    status_label=slabel,
-                    status_kind=skind,
-                    activity_text=act_text,
-                    is_favorite=is_fav,
-                    view_mode="grid",
-                    parent=self._continue_section,
-                )
-                card.clicked.connect(self.open_game_requested.emit)
-                card.favorite_clicked.connect(self._on_fav_clicked)
-                self._cards.append(card)
-                self._continue_grid.addWidget(card, 0, idx)
-        else:
-            self._continue_section.hide()
-
-        # 2. Favoritos guardados (ordenables por Recientes o Nombre A-Z)
-        fav_items: list[tuple[int, float, int, str, str, str, str, str]] = []
+        # Conjunto exacto de favoritos para garantizar cero duplicados con «Continuar jugando»
+        fav_keys: set[tuple[str, str]] = set()
+        fav_items: list[tuple[int, float, int, str, str, str, str, str, bool]] = []
         if self._library is not None:
             state = self._library._load_state()
             fav_map: dict[str, list[str]] = state.get("favorites", {})
@@ -368,15 +340,53 @@ class FavoritesView(QWidget):
             for cid in ALL_CONSOLE_IDS:
                 for gid in fav_map.get(cid, []):
                     gid_s = str(gid)
-                    title, slabel, skind = self._resolve_game_info(cid, gid_s)
+                    fav_keys.add((cid, gid_s))
+                    title, slabel, skind, playable = self._resolve_game_info(cid, gid_s)
                     ts, sess = activity_by_game.get((cid, gid_s), (0.0, 0))
-                    fav_items.append((order_idx, ts, sess, cid, gid_s, title, slabel, skind))
+                    fav_items.append(
+                        (order_idx, ts, sess, cid, gid_s, title, slabel, skind, playable)
+                    )
                     order_idx += 1
 
+        # 1. Fila destacada «Continuar jugando»: excluye estrictamente cualquier favorito
+        non_fav_recent = [
+            item
+            for item in recent_list
+            if (item[1], item[2]) not in fav_keys
+            and not (self._library is not None and self._library.is_favorite(item[1], item[2]))
+        ]
+        recent_to_show = non_fav_recent[:2]
+        if recent_to_show:
+            self._continue_section.show()
+            for ts, cid, gid, fallback_title in recent_to_show:
+                title, slabel, skind, playable = self._resolve_game_info(cid, gid)
+                if not title:
+                    title = fallback_title
+                _, sess = activity_by_game.get((cid, gid), (ts, 1))
+                act_text = format_activity_metadata(ts if ts > 0 else None, sess)
+                card = GameLibraryCard(
+                    console_id=cid,
+                    game_id=gid,
+                    title=title,
+                    status_label=slabel,
+                    status_kind=skind,
+                    activity_text=act_text,
+                    is_favorite=False,
+                    playable=playable,
+                    view_mode="grid",
+                    parent=self._continue_host,
+                )
+                card.clicked.connect(self.open_game_requested.emit)
+                card.favorite_clicked.connect(self._on_fav_clicked)
+                self._cards.append(card)
+                self._continue_flow.addWidget(card)
+        else:
+            self._continue_section.hide()
+
+        # 2. Favoritos guardados (ordenables por Recientes o Nombre A-Z)
         if self._sort_mode == "name":
             fav_items.sort(key=lambda it: it[5].casefold())
         else:
-            # Recientes: primero los jugados más recientemente; desempate por orden de guardado
             fav_items.sort(key=lambda it: (it[1], -it[0]), reverse=True)
 
         has_favs = len(fav_items) > 0
@@ -389,7 +399,7 @@ class FavoritesView(QWidget):
             self._lbl_favs_count.setText(
                 f"{len(fav_items)} juego{'s' if len(fav_items) != 1 else ''}"
             )
-            for idx, (_ord, ts, sess, cid, gid, title, slabel, skind) in enumerate(fav_items):
+            for _ord, ts, sess, cid, gid, title, slabel, skind, playable in fav_items:
                 act_text = format_activity_metadata(ts if ts > 0 else None, sess)
                 card = GameLibraryCard(
                     console_id=cid,
@@ -399,10 +409,11 @@ class FavoritesView(QWidget):
                     status_kind=skind,
                     activity_text=act_text,
                     is_favorite=True,
+                    playable=playable,
                     view_mode="grid",
                     parent=self._grid_host,
                 )
                 card.clicked.connect(self.open_game_requested.emit)
                 card.favorite_clicked.connect(self._on_fav_clicked)
                 self._cards.append(card)
-                self._grid.addWidget(card, idx // 2, idx % 2)
+                self._grid.addWidget(card)
