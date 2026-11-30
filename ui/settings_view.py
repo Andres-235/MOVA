@@ -23,6 +23,49 @@ from database.repository import UserRecord
 from ui.theme.layout import COLORS, LAYOUT, style_scroll_area
 
 
+class _TabFocusToggleButton(QPushButton):
+    """Cabecera plegable que muestra foco únicamente al navegar con teclado (`TabFocus`)."""
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setAutoDefault(False)
+        self.setDefault(False)
+        self.setProperty("keyboardFocus", False)
+
+    def _set_keyboard_focus(self, active: bool) -> None:
+        val = bool(active)
+        if bool(self.property("keyboardFocus")) != val:
+            self.setProperty("keyboardFocus", val)
+            st = self.style()
+            if st is not None:
+                st.unpolish(self)
+                st.polish(self)
+            self.update()
+
+    def focusInEvent(self, event) -> None:
+        is_kb = event.reason() in (
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+        )
+        self._set_keyboard_focus(is_kb)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        self._set_keyboard_focus(False)
+        super().focusOutEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        self._set_keyboard_focus(False)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        self._set_keyboard_focus(False)
+        if self.hasFocus():
+            self.clearFocus()
+
+
 class SettingsView(QWidget):
     """Ajustes de apariencia, reconocimiento, privacidad, cuenta y acceso a Diagnóstico."""
 
@@ -165,19 +208,14 @@ class SettingsView(QWidget):
         rv.addWidget(self._divider())
 
         # Subbloque plegable: Opciones avanzadas de cámara
-        self.btn_toggle_advanced = QPushButton("▸  Opciones avanzadas", rec_panel)
+        self.btn_toggle_advanced = _TabFocusToggleButton("▸  Opciones avanzadas", rec_panel)
+        self.btn_toggle_advanced.setObjectName("btnToggleAdvanced")
         self.btn_toggle_advanced.setProperty("actionBtn", True)
         self.btn_toggle_advanced.setCheckable(True)
         self.btn_toggle_advanced.setChecked(False)
+        self.btn_toggle_advanced.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_toggle_advanced.setCursor(Qt.PointingHandCursor)
-        self.btn_toggle_advanced.setStyleSheet(
-            "QPushButton { background-color: transparent; "
-            f"color: {COLORS['text_secondary']}; border: 2px solid transparent; "
-            "border-radius: 8px; text-align: left; padding: 8px 4px; "
-            "font-size: 14px; font-weight: 700; min-height: 44px; } "
-            f"QPushButton:hover {{ color: {COLORS['text_primary']}; }} "
-            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
-        )
+        self.btn_toggle_advanced.setStyleSheet(self._advanced_toggle_stylesheet())
         self.btn_toggle_advanced.toggled.connect(self._on_advanced_toggled)
         rv.addWidget(self.btn_toggle_advanced)
 
@@ -294,7 +332,7 @@ class SettingsView(QWidget):
         av.addWidget(acc_row_w)
         cv.addWidget(acc_panel)
 
-        # --- Diagnóstico (único lugar con estado de motor PostgreSQL / SQLite) ---
+        # --- Diagnóstico ---
         cv.addWidget(self._section_label("Diagnóstico"))
         diag_panel = QFrame(container)
         diag_panel.setProperty("panel", True)
@@ -305,7 +343,7 @@ class SettingsView(QWidget):
         d_txt.setSpacing(2)
         d_txt.addWidget(self._row_title("Estado del sistema"))
         d_txt.addWidget(
-            self._row_desc("Cámara, motor de base de datos PostgreSQL / SQLite y probador de gestos en vivo")
+            self._row_desc("Cámara, almacenamiento local SQLite, entorno del equipo y probador de gestos en vivo")
         )
         dv.addLayout(d_txt, stretch=1)
 
@@ -342,19 +380,26 @@ class SettingsView(QWidget):
                 break
         self.combo_theme.blockSignals(False)
 
+    @staticmethod
+    def _advanced_toggle_stylesheet() -> str:
+        return (
+            "QPushButton#btnToggleAdvanced { background-color: transparent; "
+            f"color: {COLORS['text_secondary']}; border: 2px solid transparent; "
+            "border-radius: 8px; text-align: left; padding: 8px 4px; "
+            "font-size: 14px; font-weight: 700; min-height: 44px; outline: none; } "
+            f"QPushButton#btnToggleAdvanced:hover {{ color: {COLORS['text_primary']}; "
+            "border: 2px solid transparent; } "
+            "QPushButton#btnToggleAdvanced:focus { border: 2px solid transparent; outline: none; } "
+            f"QPushButton#btnToggleAdvanced[keyboardFocus=\"true\"]:focus {{ "
+            f"border: 2px solid {COLORS['accent']}; outline: none; }}"
+        )
+
     def apply_theme(self) -> None:
         style_scroll_area(self._scroll, self._content)
         self.lbl_sens_val.setStyleSheet(
             f"color: {COLORS['accent']}; font-weight: 700; font-size: 14px;"
         )
-        self.btn_toggle_advanced.setStyleSheet(
-            "QPushButton { background-color: transparent; "
-            f"color: {COLORS['text_secondary']}; border: 2px solid transparent; "
-            "border-radius: 8px; text-align: left; padding: 8px 4px; "
-            "font-size: 14px; font-weight: 700; min-height: 44px; } "
-            f"QPushButton:hover {{ color: {COLORS['text_primary']}; }} "
-            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
-        )
+        self.btn_toggle_advanced.setStyleSheet(self._advanced_toggle_stylesheet())
         self._advanced_box.setStyleSheet(
             f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
             f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"

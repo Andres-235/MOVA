@@ -50,12 +50,14 @@ from recognition.storage import (
     CalibrationProfile,
     load_sensitivity_from_file,
 )
+from ui.library_view import _rom_status_badge, hex_to_rgba
 from ui.theme.layout import (
     COLORS,
     CONSOLE_DISPLAY_TITLES,
     CONSOLE_GRADIENTS,
     LAYOUT,
     SVG_ICONS,
+    console_accent_color,
     format_rom_title,
     render_console_silhouette_pixmap,
     render_svg_icon,
@@ -76,6 +78,81 @@ _META_BRACKET_RE = re.compile(
 )
 _KEY_BRACKET_RE = re.compile(r"\[[^\]]+\]")
 _TECLA_BACKTICK_RE = re.compile(r"tecla\s+`([^`]+)`", re.IGNORECASE)
+_ENTRIES_FRACTION_RE = re.compile(r"\b(\d+)\s*/\s*\d+(\s+entradas)\b", re.IGNORECASE)
+
+
+class _RetroGameRowWidget(QFrame):
+    """Fila limpia de juego para la lista de consola RetroArch (sin corchetes ni extensiones crudas)."""
+
+    def __init__(
+        self,
+        *,
+        console_id: str,
+        title: str,
+        subtitle: str,
+        status_label: str,
+        status_kind: str,
+        is_favorite: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._console_id = console_id
+        self._status_kind = status_kind
+        self._is_favorite = bool(is_favorite)
+        self.setStyleSheet("QFrame { background: transparent; border: none; }")
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 6, 8, 6)
+        lay.setSpacing(10)
+
+        self._bar = QFrame(self)
+        self._bar.setFixedSize(4, 38)
+        lay.addWidget(self._bar, alignment=Qt.AlignVCenter)
+
+        txt = QVBoxLayout()
+        txt.setContentsMargins(0, 0, 0, 0)
+        txt.setSpacing(2)
+
+        self._lbl_title = QLabel(title, self)
+        self._lbl_title.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        txt.addWidget(self._lbl_title)
+
+        self._lbl_sub = QLabel(subtitle, self)
+        self._lbl_sub.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        txt.addWidget(self._lbl_sub)
+        lay.addLayout(txt, stretch=1)
+
+        self._lbl_fav = QLabel("♥" if self._is_favorite else "", self)
+        self._lbl_fav.setFixedWidth(20)
+        self._lbl_fav.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self._lbl_fav, alignment=Qt.AlignVCenter)
+
+        self._lbl_status = QLabel(status_label, self)
+        self._lbl_status.setFixedHeight(25)
+        self._lbl_status.setAlignment(Qt.AlignCenter)
+        self._lbl_status.setFocusPolicy(Qt.NoFocus)
+        lay.addWidget(self._lbl_status, alignment=Qt.AlignVCenter)
+
+        self.apply_theme()
+
+    def apply_theme(self) -> None:
+        accent_hex = console_accent_color(self._console_id)
+        self._bar.setStyleSheet(
+            f"background-color: {accent_hex}; border-radius: 2px; border: none;"
+        )
+        self._lbl_title.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; "
+            "background: transparent; border: none;"
+        )
+        self._lbl_sub.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 500; "
+            "background: transparent; border: none;"
+        )
+        self._lbl_fav.setStyleSheet(
+            f"color: {COLORS['danger']}; font-size: 15px; font-weight: 700; "
+            "background: transparent; border: none;"
+        )
+        self._lbl_status.setStyleSheet(tag_stylesheet(self._status_kind))
 
 
 class RetroArchView(QWidget):
@@ -118,6 +195,10 @@ class RetroArchView(QWidget):
         self._avatar_preview_btn: str = ""
         self._avatar_pill_buttons: dict[str, QPushButton] = {}
         self._avatar_guide_expanded: bool = False
+        self._ra_settings_expanded: bool = False
+        self._console_general_status: dict[str, bool] = {}
+        self._selected_is_favorite: bool = False
+        self._row_widgets: list[_RetroGameRowWidget] = []
 
         self._build_ui()
         self.refresh_all()
@@ -166,7 +247,7 @@ class RetroArchView(QWidget):
         self._style_console_bar()
         cv.addWidget(self.console_bar)
 
-        # Cabecera estilo unificado
+        # Cabecera estilo unificado (limpia: los chips técnicos viven en «Ajustes de RetroArch»)
         top_hdr = QHBoxLayout()
         top_hdr.setSpacing(10)
         self.btn_back = QPushButton("‹ Volver")
@@ -178,20 +259,6 @@ class RetroArchView(QWidget):
         self.lbl_console_title.setProperty("role", "hero")
         top_hdr.addWidget(self.lbl_console_title)
         top_hdr.addStretch()
-
-        self.lbl_core_badge = QLabel("Núcleo: --")
-        self.lbl_core_badge.setFixedHeight(26)
-        self.lbl_core_badge.setAlignment(Qt.AlignCenter)
-        self.lbl_core_badge.setFocusPolicy(Qt.NoFocus)
-        self.lbl_core_badge.setStyleSheet(tag_stylesheet("mu"))
-        top_hdr.addWidget(self.lbl_core_badge)
-
-        self.lbl_ra_badge = QLabel("Verificando RetroArch...")
-        self.lbl_ra_badge.setFixedHeight(26)
-        self.lbl_ra_badge.setAlignment(Qt.AlignCenter)
-        self.lbl_ra_badge.setFocusPolicy(Qt.NoFocus)
-        self.lbl_ra_badge.setStyleSheet(tag_stylesheet("mu"))
-        top_hdr.addWidget(self.lbl_ra_badge)
         cv.addLayout(top_hdr)
 
         # Banner de Configuración General obligatoria
@@ -341,10 +408,24 @@ class RetroArchView(QWidget):
         sc_v.addWidget(self._lbl_side_cover_icon)
         lv.addWidget(self.side_cover)
 
+        title_fav_row = QHBoxLayout()
+        title_fav_row.setContentsMargins(0, 0, 0, 0)
+        title_fav_row.setSpacing(8)
         self.lbl_selected_rom = QLabel("Selecciona un juego")
         self.lbl_selected_rom.setWordWrap(True)
         self.lbl_selected_rom.setProperty("role", "title")
-        lv.addWidget(self.lbl_selected_rom)
+        title_fav_row.addWidget(self.lbl_selected_rom, stretch=1, alignment=Qt.AlignVCenter)
+
+        self.btn_toggle_fav = QPushButton("♡")
+        self.btn_toggle_fav.setCursor(Qt.PointingHandCursor)
+        self.btn_toggle_fav.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.btn_toggle_fav.setMinimumSize(44, 44)
+        self.btn_toggle_fav.setFixedSize(44, 44)
+        self.btn_toggle_fav.setToolTip("Añadir a favoritos")
+        self.btn_toggle_fav.clicked.connect(self._on_toggle_selected_favorite)
+        self._apply_fav_button_style()
+        title_fav_row.addWidget(self.btn_toggle_fav, alignment=Qt.AlignTop | Qt.AlignRight)
+        lv.addLayout(title_fav_row)
 
         self.lbl_status_tag = QLabel("Sin selección")
         self.lbl_status_tag.setFixedHeight(26)
@@ -424,15 +505,9 @@ class RetroArchView(QWidget):
         self.btn_play.setProperty("variant", "primary")
         self.btn_play.setMinimumHeight(44)
         self.btn_play.setCursor(Qt.PointingHandCursor)
+        self.btn_play.setAttribute(Qt.WA_AlwaysShowToolTips, True)
         self.btn_play.clicked.connect(self._on_play_clicked)
         lv.addWidget(self.btn_play)
-
-        self.btn_toggle_fav = QPushButton("♡ Añadir a favoritos")
-        self.btn_toggle_fav.setProperty("variant", "ghost")
-        self.btn_toggle_fav.setMinimumHeight(38)
-        self.btn_toggle_fav.setCursor(Qt.PointingHandCursor)
-        self.btn_toggle_fav.clicked.connect(self._on_toggle_selected_favorite)
-        lv.addWidget(self.btn_toggle_fav)
 
         # Sección plegable «Guía visual del gesto» con AvatarWireframeWidget
         self.avatar_guide_card = QFrame(launch_card)
@@ -493,39 +568,91 @@ class RetroArchView(QWidget):
         elif hasattr(self.controller_diagram, "button_selected"):
             self.controller_diagram.button_selected.connect(self._preview_gesture_button)
 
-        # 3. Panel compacto de RetroArch
-        ra_card = QFrame(container)
-        ra_card.setProperty("panel", True)
-        ra_v = QHBoxLayout(ra_card)
-        ra_v.setContentsMargins(14, 10, 14, 10)
-        ra_v.setSpacing(8)
+        # 3. Bloque colapsable «Ajustes de RetroArch» (cerrado por defecto para no saturar al jugador)
+        self.ra_settings_card = QFrame(container)
+        self.ra_settings_card.setProperty("panel", True)
+        ra_outer = QVBoxLayout(self.ra_settings_card)
+        ra_outer.setContentsMargins(14, 10, 14, 10)
+        ra_outer.setSpacing(10)
 
-        self.lbl_ra_path = QLabel("Ruta: --")
-        self.lbl_ra_path.setProperty("role", "muted")
-        ra_v.addWidget(self.lbl_ra_path, stretch=1)
+        self.btn_toggle_ra_settings = QPushButton("  Ajustes de RetroArch", self.ra_settings_card)
+        self.btn_toggle_ra_settings.setCheckable(True)
+        self.btn_toggle_ra_settings.setChecked(False)
+        self.btn_toggle_ra_settings.setCursor(Qt.PointingHandCursor)
+        self.btn_toggle_ra_settings.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.btn_toggle_ra_settings.setMinimumHeight(44)
+        self.btn_toggle_ra_settings.setIcon(
+            render_svg_icon(SVG_ICONS["chevron_right"], COLORS["text_muted"], 16)
+        )
+        self.btn_toggle_ra_settings.setIconSize(QSize(16, 16))
+        self.btn_toggle_ra_settings.clicked.connect(self._toggle_ra_settings)
+        ra_outer.addWidget(self.btn_toggle_ra_settings)
 
-        self.lbl_cfg_badge = QLabel("retroarch.cfg: --")
+        self.ra_settings_body = QWidget(self.ra_settings_card)
+        ra_body_v = QVBoxLayout(self.ra_settings_body)
+        ra_body_v.setContentsMargins(4, 2, 4, 4)
+        ra_body_v.setSpacing(10)
+
+        chips_row = QHBoxLayout()
+        chips_row.setContentsMargins(0, 0, 0, 0)
+        chips_row.setSpacing(8)
+
+        self.lbl_ra_badge = QLabel("Verificando RetroArch...", self.ra_settings_body)
+        self.lbl_ra_badge.setFixedHeight(26)
+        self.lbl_ra_badge.setAlignment(Qt.AlignCenter)
+        self.lbl_ra_badge.setFocusPolicy(Qt.NoFocus)
+        self.lbl_ra_badge.setStyleSheet(tag_stylesheet("mu"))
+        chips_row.addWidget(self.lbl_ra_badge)
+
+        self.lbl_core_badge = QLabel("Núcleo: --", self.ra_settings_body)
+        self.lbl_core_badge.setFixedHeight(26)
+        self.lbl_core_badge.setAlignment(Qt.AlignCenter)
+        self.lbl_core_badge.setFocusPolicy(Qt.NoFocus)
+        self.lbl_core_badge.setStyleSheet(tag_stylesheet("mu"))
+        chips_row.addWidget(self.lbl_core_badge)
+
+        self.lbl_cfg_badge = QLabel("retroarch.cfg: --", self.ra_settings_body)
         self.lbl_cfg_badge.setFixedHeight(26)
         self.lbl_cfg_badge.setAlignment(Qt.AlignCenter)
         self.lbl_cfg_badge.setFocusPolicy(Qt.NoFocus)
         self.lbl_cfg_badge.setStyleSheet(tag_stylesheet("mu"))
-        ra_v.addWidget(self.lbl_cfg_badge)
+        chips_row.addWidget(self.lbl_cfg_badge)
+        chips_row.addStretch(1)
+        ra_body_v.addLayout(chips_row)
 
-        self.btn_pick_exe = QPushButton("Seleccionar retroarch.exe…")
+        self.lbl_ra_path = QLabel("Ruta: --", self.ra_settings_body)
+        self.lbl_ra_path.setProperty("role", "muted")
+        self.lbl_ra_path.setWordWrap(True)
+        ra_body_v.addWidget(self.lbl_ra_path)
+
+        ra_actions = QHBoxLayout()
+        ra_actions.setContentsMargins(0, 0, 0, 0)
+        ra_actions.setSpacing(8)
+
+        self.btn_pick_exe = QPushButton("Seleccionar retroarch.exe…", self.ra_settings_body)
         self.btn_pick_exe.setProperty("variant", "ghost")
+        self.btn_pick_exe.setCursor(Qt.PointingHandCursor)
         self.btn_pick_exe.clicked.connect(self._on_pick_retroarch_exe)
-        ra_v.addWidget(self.btn_pick_exe)
+        ra_actions.addWidget(self.btn_pick_exe)
 
-        self.btn_sync_cfg = QPushButton("Sincronizar controles")
+        self.btn_sync_cfg = QPushButton("Sincronizar controles", self.ra_settings_body)
         self.btn_sync_cfg.setProperty("variant", "ghost")
+        self.btn_sync_cfg.setCursor(Qt.PointingHandCursor)
         self.btn_sync_cfg.clicked.connect(self._on_sync_config_clicked)
-        ra_v.addWidget(self.btn_sync_cfg)
+        ra_actions.addWidget(self.btn_sync_cfg)
 
-        self.btn_rescan = QPushButton("Re-escanear ROMs")
+        self.btn_rescan = QPushButton("Re-escanear ROMs", self.ra_settings_body)
         self.btn_rescan.setProperty("variant", "ghost")
+        self.btn_rescan.setCursor(Qt.PointingHandCursor)
         self.btn_rescan.clicked.connect(self.refresh_all)
-        ra_v.addWidget(self.btn_rescan)
-        cv.addWidget(ra_card)
+        ra_actions.addWidget(self.btn_rescan)
+        ra_actions.addStretch(1)
+        ra_body_v.addLayout(ra_actions)
+
+        self.ra_settings_body.setVisible(False)
+        ra_outer.addWidget(self.ra_settings_body)
+        self._style_ra_settings_toggle()
+        cv.addWidget(self.ra_settings_card)
 
         center_row.addWidget(container, stretch=1000)
         center_row.addStretch(1)
@@ -573,25 +700,34 @@ class RetroArchView(QWidget):
             lbl.setStyleSheet(
                 f"color: {COLORS['text_secondary']}; background: transparent; border: none;"
             )
+        accent_bg_soft = hex_to_rgba(COLORS["accent"], 0.15)
+        accent_bg_hover = hex_to_rgba(COLORS["accent"], 0.22)
+        accent_border_soft = hex_to_rgba(COLORS["accent"], 0.45)
         active_css = (
-            f"QPushButton {{ background-color: {COLORS['accent']}; "
-            f"color: {COLORS['text_on_accent']}; border: 1px solid {COLORS['accent']}; "
+            f"QPushButton {{ background-color: {accent_bg_soft}; "
+            f"color: {COLORS['accent']}; border: 1px solid {accent_border_soft}; "
             "border-radius: 10px; padding: 6px 14px; font-size: 13px; font-weight: 700; min-height: 22px; } "
-            f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
-            f"border-color: {COLORS['accent_hover']}; }} "
-            f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
+            f"QPushButton:hover {{ background-color: {accent_bg_hover}; "
+            f"border-color: {COLORS['accent']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
         )
         idle_css = (
             f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
             f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; "
             "border-radius: 10px; padding: 6px 14px; font-size: 13px; font-weight: 600; min-height: 22px; } "
             f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
-            f"border-color: {COLORS['accent']}; }} "
+            f"border-color: {COLORS['border_strong']}; }} "
             f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
         )
         for btn in self.console_bar.findChildren(QPushButton):
             cid = self._infer_console_id_from_pill(btn)
             is_active = (cid == self._selected_console) if cid is not None else btn.isChecked()
+            if cid is not None and cid in CONSOLE_DISPLAY_TITLES:
+                dot = "●" if is_active else "○"
+                btn.setText(f"{dot}  {CONSOLE_DISPLAY_TITLES[cid]}")
+                if cid in self._console_general_status:
+                    cfg_txt = "Configurada" if self._console_general_status[cid] else "Sin configurar"
+                    btn.setToolTip(f"{CONSOLE_DISPLAY_TITLES[cid]} · {cfg_txt}")
             btn.setStyleSheet(active_css if is_active else idle_css)
 
     def _style_controller_diagram(self) -> None:
@@ -741,6 +877,10 @@ class RetroArchView(QWidget):
         )
         for pb in self._avatar_pill_buttons.values():
             pb.setStyleSheet(pill_css)
+        self._apply_fav_button_style()
+        self._style_ra_settings_toggle()
+        for rw in self._row_widgets:
+            rw.apply_theme()
         self._render_status()
         core_st = self._status.cores.get(self._selected_console)
         if core_st is not None and core_st.installed and core_st.core_path is not None:
@@ -749,6 +889,46 @@ class RetroArchView(QWidget):
             self.lbl_core_badge.setStyleSheet(tag_stylesheet("in"))
         self._on_rom_selected(self.rom_list.currentRow())
         self.avatar_preview.update()
+
+    def _apply_fav_button_style(self) -> None:
+        icon_color = COLORS["danger"] if self._selected_is_favorite else COLORS["text_muted"]
+        hover_color = COLORS["danger"] if self._selected_is_favorite else COLORS["text_primary"]
+        hover_border = COLORS["danger"] if self._selected_is_favorite else COLORS["border_strong"]
+        self.btn_toggle_fav.setStyleSheet(
+            f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
+            f"color: {icon_color}; border: 1px solid {COLORS['border']}; "
+            "border-radius: 10px; font-size: 18px; font-weight: 700; padding: 0px; "
+            "min-width: 44px; min-height: 44px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
+            f"color: {hover_color}; border-color: {hover_border}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }} "
+            f"QPushButton:disabled {{ background-color: {COLORS['disabled_bg']}; "
+            f"color: {COLORS['disabled_text']}; border-color: {COLORS['disabled_border']}; }}"
+        )
+
+    def _style_ra_settings_toggle(self) -> None:
+        self.btn_toggle_ra_settings.setStyleSheet(
+            "QPushButton { background-color: transparent; "
+            f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
+            "border-radius: 8px; padding: 6px 8px; font-size: 13.5px; font-weight: 700; "
+            "text-align: left; min-height: 44px; outline: none; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        self.btn_toggle_ra_settings.setIcon(
+            render_svg_icon(
+                SVG_ICONS["chevron_down"] if self._ra_settings_expanded else SVG_ICONS["chevron_right"],
+                COLORS["text_primary"] if self._ra_settings_expanded else COLORS["text_muted"],
+                16,
+            )
+        )
+
+    def _toggle_ra_settings(self, checked: Optional[bool] = None) -> None:
+        now_open = (not self._ra_settings_expanded) if checked is None else bool(checked)
+        self._ra_settings_expanded = now_open
+        self.btn_toggle_ra_settings.setChecked(now_open)
+        self.ra_settings_body.setVisible(now_open)
+        self._style_ra_settings_toggle()
 
     def _toggle_avatar_guide(self, checked: Optional[bool] = None) -> None:
         now_open = (not self._avatar_guide_expanded) if checked is None else bool(checked)
@@ -771,6 +951,7 @@ class RetroArchView(QWidget):
     def _format_diagram_line(cls, line: str, *, show_keys: bool) -> str:
         out = _RULE_CODE_RE.sub("", line)
         out = _META_BRACKET_RE.sub("", out)
+        out = _ENTRIES_FRACTION_RE.sub(r"\1\2", out)
         if show_keys:
             out = _TECLA_BACKTICK_RE.sub(r"[\1]", out)
         else:
@@ -841,6 +1022,7 @@ class RetroArchView(QWidget):
     # ------------------------------------------------------------------
 
     def set_console_general_status(self, status_map: Mapping[str, bool]) -> None:
+        self._console_general_status = {str(k): bool(v) for k, v in status_map.items()}
         self.console_bar.set_general_status(status_map)
         self._style_console_bar()
         self._refresh_general_banner()
@@ -871,8 +1053,9 @@ class RetroArchView(QWidget):
         target_total = len(get_controller_profile(self._selected_console).buttons)
 
         for fpath, prof in configs:
-            gen_tag = " [GENERAL]" if prof.is_general else ""
-            tag = f"{prof.name}{gen_tag} [{len(prof.buttons)}/{target_total}]"
+            gen_tag = " · General" if prof.is_general else ""
+            n_entries = len(prof.buttons)
+            tag = f"{prof.name}{gen_tag} ({n_entries} entrada{'s' if n_entries != 1 else ''})"
             tip = self._library.format_config_tooltip(self._selected_console, prof)
             self._compatible_profiles.append((fpath, prof, tag))
             self.combo_profile.addItem(tag, (fpath, prof))
@@ -1130,9 +1313,10 @@ class RetroArchView(QWidget):
         title = CONSOLE_DISPLAY_TITLES.get(self._selected_console, self._selected_console)
 
         self.rom_list.clear()
+        self._row_widgets.clear()
         local_count = 0
 
-        # 1) ROMs locales detectadas (jugables)
+        # 1) ROMs locales detectadas (jugables) con filas limpias y píldora de estado
         if flt in ("todos", "local", "no", "fav"):
             for entry in local_roms:
                 disp_title = format_rom_title(entry.title)
@@ -1147,15 +1331,28 @@ class RetroArchView(QWidget):
                 is_fav = self._library.is_favorite(self._selected_console, gid)
                 if flt == "fav" and not is_fav:
                     continue
-                star = "♥ " if is_fav else ""
-                item = QListWidgetItem(
-                    f"{star}{disp_title} ({entry.extension}) — [{entry.verification_status}] · ROM local"
-                )
+                slabel, skind = _rom_status_badge(entry.verification_status)
+                if flt == "no" and skind != "no":
+                    continue
+                kb = max(1, entry.size_bytes // 1024)
+                item = QListWidgetItem()
                 item.setData(Qt.UserRole, entry)
+                item.setSizeHint(QSize(0, 62))
+                row_w = _RetroGameRowWidget(
+                    console_id=self._selected_console,
+                    title=disp_title,
+                    subtitle=f"Listo para jugar · {kb} KB",
+                    status_label=slabel,
+                    status_kind=skind,
+                    is_favorite=is_fav,
+                    parent=self.rom_list,
+                )
                 self.rom_list.addItem(item)
+                self.rom_list.setItemWidget(item, row_w)
+                self._row_widgets.append(row_w)
                 local_count += 1
 
-        # 2) Catálogo de referencia en solo lectura separado por estado (Probados -> Sin probar -> Incompatibles)
+        # 2) Catálogo de referencia sin archivo local (filas limpias con píldora de estado)
         if flt != "local":
             for cat_entry in ref_catalog:
                 if query and query not in cat_entry.title.lower() and query not in cat_entry.notes.lower():
@@ -1167,20 +1364,38 @@ class RetroArchView(QWidget):
                     continue
                 if flt == "in" and cat_entry.status != VerificationStatus.INCOMPATIBLE:
                     continue
-                star = "♥ " if is_fav else ""
-                item = QListWidgetItem(
-                    f"{star}{cat_entry.title} — [{cat_entry.status.value}] · Solo lectura"
-                )
+                if cat_entry.status == VerificationStatus.PROBADO_Y_APROBADO:
+                    slabel, skind = "Probado y aprobado", "ok"
+                    sub_txt = "Sin archivo local"
+                elif cat_entry.status == VerificationStatus.INCOMPATIBLE:
+                    slabel, skind = "Incompatible", "in"
+                    sub_txt = "No compatible con este control"
+                else:
+                    slabel, skind = "Sin probar", "no"
+                    sub_txt = "Sin archivo local"
+                item = QListWidgetItem()
                 item.setData(Qt.UserRole, cat_entry)
+                item.setSizeHint(QSize(0, 62))
                 item.setToolTip(
                     f"{cat_entry.title}\nLicencia: {cat_entry.license_info}\n"
                     f"Entradas: {cat_entry.inputs_required}\n"
                     f"Fuente: {cat_entry.download_url or 'Repositorio oficial autorizado'}"
                 )
+                row_w = _RetroGameRowWidget(
+                    console_id=self._selected_console,
+                    title=cat_entry.title,
+                    subtitle=sub_txt,
+                    status_label=slabel,
+                    status_kind=skind,
+                    is_favorite=is_fav,
+                    parent=self.rom_list,
+                )
                 self.rom_list.addItem(item)
+                self.rom_list.setItemWidget(item, row_w)
+                self._row_widgets.append(row_w)
 
         self.lbl_roms_title.setText(
-            f"Juegos — {title} ({local_count} ROM{'s' if local_count != 1 else ''} local{'es' if local_count != 1 else ''} · {len(ref_catalog)} catálogo)"
+            f"Juegos — {title} ({local_count} listo{'s' if local_count != 1 else ''} · {len(ref_catalog)} catálogo)"
         )
 
         if self.rom_list.count() > 0:
@@ -1203,33 +1418,30 @@ class RetroArchView(QWidget):
 
     def _on_rom_selected(self, _row: int) -> None:
         data = self._selected_item_data()
-        spec = CONSOLE_EMULATOR_SPECS[self._selected_console]
-        core_st = self._status.cores.get(self._selected_console)
-        core_name = (
-            core_st.core_path.name
-            if (core_st and core_st.installed and core_st.core_path)
-            else f"{spec.core_filename} (no instalado)"
-        )
 
         if data is None:
+            self._selected_is_favorite = False
             self.lbl_selected_rom.setText("Elige un juego")
             self.lbl_status_tag.setText("Sin selección")
             self.lbl_status_tag.setStyleSheet(tag_stylesheet("mu"))
-            self.lbl_rom_meta.setText(f"Núcleo: {core_name}")
+            self.lbl_rom_meta.setText("Selecciona un título de la lista para ver sus detalles.")
             self.btn_toggle_fav.setEnabled(False)
+            self.btn_toggle_fav.setText("♡")
+            self.btn_toggle_fav.setToolTip("Añadir a favoritos")
         elif isinstance(data, RomEntry):
             kb = max(1, data.size_bytes // 1024)
             gid = f"rom:{data.title.lower()}"
             disp_title = format_rom_title(data.title)
             fav = self._library.is_favorite(self._selected_console, gid)
+            self._selected_is_favorite = fav
             self.btn_toggle_fav.setEnabled(True)
-            self.btn_toggle_fav.setText("♥ Quitar de favoritos" if fav else "♡ Añadir a favoritos")
+            self.btn_toggle_fav.setText("♥" if fav else "♡")
+            self.btn_toggle_fav.setToolTip("Quitar de favoritos" if fav else "Añadir a favoritos")
             self.lbl_selected_rom.setText(disp_title)
-            self.lbl_status_tag.setText(f"ROM local · {data.verification_status}")
-            self.lbl_status_tag.setStyleSheet(tag_stylesheet("no"))
-            self.lbl_rom_meta.setText(
-                f"Núcleo: {core_name}  ·  {kb} KB\nArchivo: {data.path.name}"
-            )
+            slabel, skind = _rom_status_badge(data.verification_status)
+            self.lbl_status_tag.setText(slabel)
+            self.lbl_status_tag.setStyleSheet(tag_stylesheet(skind))
+            self.lbl_rom_meta.setText(f"Archivo listo en tu equipo · {kb} KB")
             # Preseleccionar última configuración usada por esta ROM
             last_name = (
                 self._library.get_last_config_for_game(self._selected_console, gid) or ""
@@ -1244,23 +1456,31 @@ class RetroArchView(QWidget):
             self._sync_slider_from_selected_profile()
         else:
             fav = self._library.is_favorite(self._selected_console, data.id)
+            self._selected_is_favorite = fav
             self.btn_toggle_fav.setEnabled(True)
-            self.btn_toggle_fav.setText("♥ Quitar de favoritos" if fav else "♡ Añadir a favoritos")
+            self.btn_toggle_fav.setText("♥" if fav else "♡")
+            self.btn_toggle_fav.setToolTip("Quitar de favoritos" if fav else "Añadir a favoritos")
             self.lbl_selected_rom.setText(data.title)
             kind = (
                 "ok"
                 if data.status == VerificationStatus.PROBADO_Y_APROBADO
                 else ("in" if data.status == VerificationStatus.INCOMPATIBLE else "no")
             )
-            self.lbl_status_tag.setText(data.status.value)
+            status_text = (
+                "Probado y aprobado"
+                if kind == "ok"
+                else ("Incompatible" if kind == "in" else "Sin probar")
+            )
+            self.lbl_status_tag.setText(status_text)
             self.lbl_status_tag.setStyleSheet(tag_stylesheet(kind))
             extra = (
                 "Requiere entradas fuera de este control. No es jugable."
                 if data.status == VerificationStatus.INCOMPATIBLE
-                else f"Solo lectura (sin ROM local).\nLicencia: {data.license_info}\nEntradas: {data.inputs_required}"
+                else f"Falta el archivo del juego en tu equipo.\nLicencia: {data.license_info}\nEntradas: {data.inputs_required}"
             )
             self.lbl_rom_meta.setText(extra)
 
+        self._apply_fav_button_style()
         self._update_launch_buttons()
 
     def _on_toggle_selected_favorite(self) -> None:
@@ -1277,14 +1497,26 @@ class RetroArchView(QWidget):
     def _update_launch_buttons(self) -> None:
         entry = self._selected_rom_entry()
         core_path = self._status.get_core_path(self._selected_console)
+        if entry is None:
+            self.btn_play.setEnabled(False)
+            self.btn_play.setText("Sin archivo")
+            self.btn_play.setToolTip("Falta el archivo del juego")
+            return
         can_run_base = (
             self._status.found
             and core_path is not None
-            and entry is not None
             and not self._session_running
         )
         self.btn_play.setEnabled(can_run_base)
         self.btn_play.setText("▶ Jugar")
+        if can_run_base:
+            self.btn_play.setToolTip("")
+        elif not self._status.found:
+            self.btn_play.setToolTip("RetroArch no detectado (abre Ajustes de RetroArch)")
+        elif core_path is None:
+            self.btn_play.setToolTip("Núcleo de la consola no instalado")
+        else:
+            self.btn_play.setToolTip("Ya hay una partida en ejecución")
 
     # ------------------------------------------------------------------
     # Acciones de usuario y Drag & Drop

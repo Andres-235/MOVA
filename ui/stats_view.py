@@ -1,4 +1,4 @@
-"""Vista Estadísticas completa (R11.2) conectada a ScoreStore y MovaRepository."""
+"""Vista Estadísticas completa (R11.2) centrada en el tiempo jugado y gestos más usados."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QProgressBar,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -19,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from database.repository import MovaRepository, UserRecord
 from games import MINIGAME_CATALOG, ScoreStore
-from ui.theme.layout import COLORS, LAYOUT, format_rom_title, style_scroll_area
+from ui.theme.layout import COLORS, LAYOUT, format_rom_title, style_scroll_area, tag_stylesheet
 
 
 def format_playtime(total_seconds: float) -> str:
@@ -37,7 +36,7 @@ def format_playtime(total_seconds: float) -> str:
 
 
 class StatsView(QWidget):
-    """Resumen local de tiempo jugado, gesto más usado, partidas, récords y barras proporcionales."""
+    """Resumen local de tiempo jugado, partidas, récords y ranking de gestos faciales más usados."""
 
     def __init__(
         self,
@@ -53,7 +52,10 @@ class StatsView(QWidget):
         self._gesture_counts: dict[str, int] = {}
         self._top_gesture_override: Optional[str] = None
         self._kpi_items: list[tuple[QLabel, QLabel, bool, bool]] = []
-        self._row_refs: list[tuple[QFrame, bool, QLabel, QProgressBar, QLabel]] = []
+        # (row, has_border, lbl_title, lbl_secondary, lbl_time, has_duration)
+        self._row_refs: list[tuple[QFrame, bool, QLabel, QLabel, QLabel, bool]] = []
+        # (row, has_border, lbl_rank, lbl_name, lbl_count, lbl_pct, is_top)
+        self._gesture_row_refs: list[tuple[QFrame, bool, QLabel, QLabel, QLabel, QLabel, bool]] = []
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -119,6 +121,7 @@ class StatsView(QWidget):
             kpi_grid.setColumnStretch(col, 1)
         cv.addLayout(kpi_grid)
 
+        # Sección «Más jugados» (ordenada por tiempo jugado, sin barras confusas)
         lbl_sec = QLabel("Más jugados", container)
         lbl_sec.setProperty("role", "section")
         lbl_sec.setContentsMargins(0, 10, 0, 0)
@@ -127,9 +130,22 @@ class StatsView(QWidget):
         self._rows_panel = QFrame(container)
         self._rows_panel.setProperty("panel", True)
         self._rows_layout = QVBoxLayout(self._rows_panel)
-        self._rows_layout.setContentsMargins(20, 14, 20, 14)
+        self._rows_layout.setContentsMargins(20, 12, 20, 12)
         self._rows_layout.setSpacing(0)
         cv.addWidget(self._rows_panel)
+
+        # Sección «Gestos más usados» (R11.2)
+        lbl_gest_sec = QLabel("Gestos más usados", container)
+        lbl_gest_sec.setProperty("role", "section")
+        lbl_gest_sec.setContentsMargins(0, 10, 0, 0)
+        cv.addWidget(lbl_gest_sec)
+
+        self._gestures_panel = QFrame(container)
+        self._gestures_panel.setProperty("panel", True)
+        self._gestures_layout = QVBoxLayout(self._gestures_panel)
+        self._gestures_layout.setContentsMargins(20, 12, 20, 12)
+        self._gestures_layout.setSpacing(0)
+        cv.addWidget(self._gestures_panel)
 
         center_row.addWidget(container, stretch=1000)
         center_row.addStretch(1)
@@ -160,12 +176,13 @@ class StatsView(QWidget):
         )
 
     @staticmethod
-    def _style_row_item(
+    def _style_game_row(
         row: QFrame,
         has_border: bool,
-        lbl_n: QLabel,
-        bar: QProgressBar,
-        lbl_v: QLabel,
+        lbl_title: QLabel,
+        lbl_sub: QLabel,
+        lbl_time: QLabel,
+        has_duration: bool,
     ) -> None:
         border_bot = (
             f"border-bottom: 1px solid {COLORS['border']};"
@@ -173,18 +190,48 @@ class StatsView(QWidget):
             else "border: none;"
         )
         row.setStyleSheet(f"QFrame {{ background: transparent; {border_bot} }}")
-        lbl_n.setStyleSheet(
+        lbl_title.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 15px; font-weight: 700; "
+            "border: none; background: transparent;"
+        )
+        lbl_sub.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 500; "
+            "border: none; background: transparent;"
+        )
+        time_color = COLORS["accent"] if has_duration else COLORS["text_muted"]
+        lbl_time.setStyleSheet(
+            f"color: {time_color}; font-size: 18px; font-weight: 800; "
+            "border: none; background: transparent;"
+        )
+
+    @staticmethod
+    def _style_gesture_row(
+        row: QFrame,
+        has_border: bool,
+        lbl_rank: QLabel,
+        lbl_name: QLabel,
+        lbl_count: QLabel,
+        lbl_pct: QLabel,
+        is_top: bool,
+    ) -> None:
+        border_bot = (
+            f"border-bottom: 1px solid {COLORS['border']};"
+            if has_border
+            else "border: none;"
+        )
+        row.setStyleSheet(f"QFrame {{ background: transparent; {border_bot} }}")
+        lbl_rank.setStyleSheet(tag_stylesheet("ac" if is_top else "mu"))
+        lbl_name.setStyleSheet(
             f"color: {COLORS['text_primary']}; font-size: 14.5px; font-weight: 700; "
             "border: none; background: transparent;"
         )
-        bar.setStyleSheet(
-            f"QProgressBar {{ background-color: {COLORS['bg_elevated']}; "
-            f"border: 1px solid {COLORS['border']}; "
-            "border-radius: 5px; max-height: 10px; min-height: 10px; } "
-            f"QProgressBar::chunk {{ background-color: {COLORS['accent']}; border-radius: 4px; }}"
-        )
-        lbl_v.setStyleSheet(
+        lbl_count.setStyleSheet(
             f"color: {COLORS['text_secondary']}; font-size: 13px; font-weight: 600; "
+            "border: none; background: transparent;"
+        )
+        pct_color = COLORS["accent"] if is_top else COLORS["text_primary"]
+        lbl_pct.setStyleSheet(
+            f"color: {pct_color}; font-size: 15px; font-weight: 800; "
             "border: none; background: transparent;"
         )
 
@@ -194,8 +241,12 @@ class StatsView(QWidget):
             self._style_kpi_item(
                 lbl_val, lbl_cap, accent=accent, compact_value=compact_value
             )
-        for row, has_border, lbl_n, bar, lbl_v in self._row_refs:
-            self._style_row_item(row, has_border, lbl_n, bar, lbl_v)
+        for row, has_border, lbl_title, lbl_sub, lbl_time, has_duration in self._row_refs:
+            self._style_game_row(row, has_border, lbl_title, lbl_sub, lbl_time, has_duration)
+        for row, has_border, lbl_rank, lbl_name, lbl_count, lbl_pct, is_top in self._gesture_row_refs:
+            self._style_gesture_row(
+                row, has_border, lbl_rank, lbl_name, lbl_count, lbl_pct, is_top
+            )
 
     def _make_kpi_card(
         self,
@@ -241,12 +292,14 @@ class StatsView(QWidget):
         self.lbl_disabled_notice.setVisible(not self._stats_enabled)
 
     def record_gesture_activation(self, gesture_label: str) -> None:
-        """Registra una activación local de gesto para enriquecer el KPI «Gesto más usado»."""
+        """Registra una activación local de gesto para enriquecer el KPI y ranking de gestos."""
         clean = str(gesture_label or "").strip()
         if not clean:
             return
         self._gesture_counts[clean] = self._gesture_counts.get(clean, 0) + 1
-        self._update_top_gesture_kpi()
+        summary = self.score_store.get_summary(self._account_id)
+        self._update_top_gesture_kpi(summary)
+        self._render_top_gestures(summary)
 
     def set_top_gesture(self, gesture_label: Optional[str]) -> None:
         clean = str(gesture_label or "").strip()
@@ -270,10 +323,7 @@ class StatsView(QWidget):
                 return float(val) * 60.0
         return 0.0
 
-    def _resolve_top_gesture(self, summary: dict) -> str:
-        if self._top_gesture_override:
-            return self._top_gesture_override
-
+    def _collect_gesture_counts(self, summary: dict) -> dict[str, int]:
         counts: dict[str, int] = dict(self._gesture_counts)
         for info in summary.values():
             if not isinstance(info, dict):
@@ -288,7 +338,6 @@ class StatsView(QWidget):
             if isinstance(top, str) and top.strip():
                 counts[top.strip()] = counts.get(top.strip(), 0) + 1
 
-        # Revisar también conteo a nivel de perfil o historial en ScoreStore como respaldo
         try:
             raw = self.score_store._load_raw()
             prof_raw = raw.get("profiles", {}).get(self._account_id, {})
@@ -316,7 +365,12 @@ class StatsView(QWidget):
                                     counts[clean_k] = counts.get(clean_k, 0) + int(v)
         except Exception:
             pass
+        return counts
 
+    def _resolve_top_gesture(self, summary: dict) -> str:
+        if self._top_gesture_override:
+            return self._top_gesture_override
+        counts = self._collect_gesture_counts(summary)
         if not counts:
             return "Sin datos"
         best_label, _ = max(counts.items(), key=lambda kv: kv[1])
@@ -325,6 +379,72 @@ class StatsView(QWidget):
     def _update_top_gesture_kpi(self, summary: Optional[dict] = None) -> None:
         src = summary if summary is not None else self.score_store.get_summary(self._account_id)
         self.lbl_kpi_top_gesture.setText(self._resolve_top_gesture(src))
+
+    @staticmethod
+    def _clear_vbox(layout: QVBoxLayout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.deleteLater()
+
+    def _render_top_gestures(self, summary: dict) -> None:
+        self._clear_vbox(self._gestures_layout)
+        self._gesture_row_refs.clear()
+
+        counts = self._collect_gesture_counts(summary)
+        if not counts:
+            empty = QLabel(
+                "Todavía no hay gestos faciales registrados en partidas.",
+                self._gestures_panel,
+            )
+            empty.setProperty("role", "subtitle")
+            empty.setContentsMargins(0, 8, 0, 8)
+            self._gestures_layout.addWidget(empty)
+            return
+
+        total = max(1, sum(counts.values()))
+        ranked_gestures = sorted(
+            counts.items(),
+            key=lambda kv: (-kv[1], kv[0].casefold()),
+        )
+
+        for idx, (gesture_name, cnt) in enumerate(ranked_gestures[:8]):
+            row = QFrame(self._gestures_panel)
+            has_border = idx < min(len(ranked_gestures), 8) - 1
+            rh = QHBoxLayout(row)
+            rh.setContentsMargins(4, 11, 4, 11)
+            rh.setSpacing(12)
+
+            lbl_rank = QLabel(f"#{idx + 1}", row)
+            lbl_rank.setFixedSize(36, 25)
+            lbl_rank.setAlignment(Qt.AlignCenter)
+            rh.addWidget(lbl_rank, alignment=Qt.AlignVCenter)
+
+            lbl_name = QLabel(gesture_name, row)
+            lbl_name.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            rh.addWidget(lbl_name, stretch=1, alignment=Qt.AlignVCenter)
+
+            act_word = "activación" if cnt == 1 else "activaciones"
+            lbl_count = QLabel(f"{cnt} {act_word}", row)
+            lbl_count.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            rh.addWidget(lbl_count, alignment=Qt.AlignVCenter)
+
+            pct = (cnt / total) * 100.0
+            lbl_pct = QLabel(f"{pct:.0f}%", row)
+            lbl_pct.setFixedWidth(52)
+            lbl_pct.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            rh.addWidget(lbl_pct, alignment=Qt.AlignVCenter)
+
+            is_top = idx == 0
+            self._style_gesture_row(
+                row, has_border, lbl_rank, lbl_name, lbl_count, lbl_pct, is_top
+            )
+            self._gesture_row_refs.append(
+                (row, has_border, lbl_rank, lbl_name, lbl_count, lbl_pct, is_top)
+            )
+            self._gestures_layout.addWidget(row)
 
     @staticmethod
     def _normalize_game_key(raw_key: str) -> tuple[str, str]:
@@ -465,19 +585,15 @@ class StatsView(QWidget):
         self.lbl_kpi_games.setText(str(games_played))
         self.lbl_kpi_nogest.setText(str(total_nogest))
 
-        while self._rows_layout.count():
-            item = self._rows_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()
-                w.deleteLater()
+        self._clear_vbox(self._rows_layout)
         self._row_refs.clear()
 
+        # Ordenado de mayor a menor tiempo jugado (dato principal)
         ranked = sorted(
             merged.items(),
             key=lambda kv: (
-                kv[1]["sessions_gestos"] + kv[1]["sessions_sin_gestos"],
                 kv[1]["play_seconds"],
+                kv[1]["sessions_gestos"] + kv[1]["sessions_sin_gestos"],
                 kv[1]["best_score"],
             ),
             reverse=True,
@@ -487,46 +603,40 @@ class StatsView(QWidget):
             empty.setProperty("role", "subtitle")
             empty.setContentsMargins(0, 8, 0, 8)
             self._rows_layout.addWidget(empty)
-            return
+        else:
+            for idx, (gkey, info) in enumerate(ranked):
+                row = QFrame(self._rows_panel)
+                has_border = idx < len(ranked) - 1
+                rh = QHBoxLayout(row)
+                rh.setContentsMargins(4, 12, 4, 12)
+                rh.setSpacing(16)
 
-        max_metric = max(
-            max(
-                (info["sessions_gestos"] + info["sessions_sin_gestos"])
-                for _, info in ranked
-            ),
-            1.0,
-        )
+                left_col = QVBoxLayout()
+                left_col.setContentsMargins(0, 0, 0, 0)
+                left_col.setSpacing(3)
 
-        for idx, (gkey, info) in enumerate(ranked):
-            row = QFrame(self._rows_panel)
-            has_border = idx < len(ranked) - 1
-            rh = QHBoxLayout(row)
-            rh.setContentsMargins(4, 12, 4, 12)
-            rh.setSpacing(16)
+                lbl_title = QLabel(display_titles.get(gkey) or self._friendly_title(gkey), row)
+                left_col.addWidget(lbl_title)
 
-            lbl_n = QLabel(display_titles.get(gkey) or self._friendly_title(gkey), row)
-            lbl_n.setMinimumWidth(200)
-            rh.addWidget(lbl_n, stretch=2)
+                sessions = int(info["sessions_gestos"] + info["sessions_sin_gestos"])
+                best_score = int(info["best_score"])
+                is_rom = gkey.startswith("rom:")
+                sec_parts = [f"{sessions} partida{'s' if sessions != 1 else ''}"]
+                if (not is_rom) or best_score > 0:
+                    sec_parts.append(f"Récord: {best_score}")
+                lbl_sub = QLabel("  ·  ".join(sec_parts), row)
+                left_col.addWidget(lbl_sub)
+                rh.addLayout(left_col, stretch=1)
 
-            sessions = int(info["sessions_gestos"] + info["sessions_sin_gestos"])
-            bar = QProgressBar(row)
-            bar.setRange(0, 100)
-            bar.setValue(max(4, int(round((sessions / max_metric) * 100.0))) if sessions > 0 else 0)
-            bar.setTextVisible(False)
-            bar.setFixedHeight(10)
-            rh.addWidget(bar, stretch=3)
+                has_duration = info["play_seconds"] > 0.0
+                time_text = format_playtime(info["play_seconds"]) if has_duration else "—"
+                lbl_time = QLabel(time_text, row)
+                lbl_time.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                lbl_time.setMinimumWidth(110)
+                rh.addWidget(lbl_time, alignment=Qt.AlignRight | Qt.AlignVCenter)
 
-            best_score = int(info["best_score"])
-            parts: list[str] = []
-            if info["play_seconds"] > 0.0:
-                parts.append(format_playtime(info["play_seconds"]))
-            parts.append(f"Récord: {best_score}")
-            parts.append(f"{sessions} partida{'s' if sessions != 1 else ''}")
-            detail = "  ·  ".join(parts)
-            lbl_v = QLabel(detail, row)
-            lbl_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            lbl_v.setMinimumWidth(240)
-            rh.addWidget(lbl_v, stretch=2)
-            self._style_row_item(row, has_border, lbl_n, bar, lbl_v)
-            self._row_refs.append((row, has_border, lbl_n, bar, lbl_v))
-            self._rows_layout.addWidget(row)
+                self._style_game_row(row, has_border, lbl_title, lbl_sub, lbl_time, has_duration)
+                self._row_refs.append((row, has_border, lbl_title, lbl_sub, lbl_time, has_duration))
+                self._rows_layout.addWidget(row)
+
+        self._render_top_gestures(summary)
