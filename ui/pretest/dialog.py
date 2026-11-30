@@ -133,6 +133,9 @@ class PreTestView(QWidget):
         self._result_code: int = self.Rejected
         self._modal_loop: Optional[QEventLoop] = None
         self._last_avatar_key: Optional[tuple] = None
+        self._ordered_buttons: list[tuple[str, str]] = []
+        self._progress_item_labels: list[QLabel] = []
+        self._last_status: Optional[PreTestStatus] = None
         self.controller: Optional[PreTestController] = None
 
         self._build_ui()
@@ -158,13 +161,26 @@ class PreTestView(QWidget):
     # Construcción de la UI unificada en 3 paneles (max-width: 1200 px)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _discreet_link_stylesheet() -> str:
+        return (
+            "QPushButton { background-color: transparent; "
+            f"color: {COLORS['text_secondary']}; border: 2px solid transparent; "
+            "border-radius: 10px; padding: 8px 12px; font-size: 13.5px; font-weight: 600; "
+            "min-height: 44px; } "
+            f"QPushButton:hover {{ color: {COLORS['accent']}; text-decoration: underline; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; color: {COLORS['accent']}; }}"
+        )
+
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        self._scroll = scroll
         content = QWidget(scroll)
+        self._content = content
         root = QVBoxLayout(content)
         root.setContentsMargins(
             LAYOUT.page_margin_x,
@@ -300,11 +316,14 @@ class PreTestView(QWidget):
 
         lp.addStretch(1)
 
-        # Botón Sin gestos
+        # Enlace discreto «Sin gestos (jugar con teclado)» (min-height 44 px + foco visible)
         self.btn_no_gestures = QPushButton("Sin gestos (jugar con teclado)", left_panel)
-        self.btn_no_gestures.setProperty("variant", "ghost")
+        self.btn_no_gestures.setProperty("variant", "link")
         self.btn_no_gestures.setProperty("actionBtn", True)
+        self.btn_no_gestures.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.btn_no_gestures.setMinimumHeight(44)
         self.btn_no_gestures.setCursor(Qt.PointingHandCursor)
+        self.btn_no_gestures.setStyleSheet(self._discreet_link_stylesheet())
         self.btn_no_gestures.clicked.connect(self._on_no_gestures_clicked)
         lp.addWidget(self.btn_no_gestures)
 
@@ -378,7 +397,43 @@ class PreTestView(QWidget):
         self.lbl_status.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px;")
         cp.addWidget(self.lbl_status)
 
-        cp.addStretch(1)
+        # Lista de progreso de botones de la configuración (aprovecha la columna central)
+        self.buttons_progress_card = QFrame(center_panel)
+        self.buttons_progress_card.setObjectName("pretestButtonsProgressCard")
+        self.buttons_progress_card.setStyleSheet(
+            f"QFrame#pretestButtonsProgressCard {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        bpc_v = QVBoxLayout(self.buttons_progress_card)
+        bpc_v.setContentsMargins(12, 10, 12, 10)
+        bpc_v.setSpacing(6)
+
+        self._lbl_progress_list_title = QLabel("Botones a verificar", self.buttons_progress_card)
+        self._lbl_progress_list_title.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 11.5px; font-weight: 700; "
+            "letter-spacing: 0.6px; border: none; background: transparent;"
+        )
+        bpc_v.addWidget(self._lbl_progress_list_title)
+
+        self._progress_scroll = QScrollArea(self.buttons_progress_card)
+        self._progress_scroll.setWidgetResizable(True)
+        self._progress_scroll.setFrameShape(QFrame.NoFrame)
+        self._progress_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._progress_scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+        )
+        if self._progress_scroll.viewport() is not None:
+            self._progress_scroll.viewport().setStyleSheet("background: transparent; border: none;")
+
+        self._progress_list_host = QWidget(self._progress_scroll)
+        self._progress_list_host.setStyleSheet("background: transparent;")
+        self._progress_list_layout = QVBoxLayout(self._progress_list_host)
+        self._progress_list_layout.setContentsMargins(0, 0, 0, 0)
+        self._progress_list_layout.setSpacing(4)
+        self._progress_list_layout.addStretch(1)
+        self._progress_scroll.setWidget(self._progress_list_host)
+        bpc_v.addWidget(self._progress_scroll, stretch=1)
+        cp.addWidget(self.buttons_progress_card, stretch=1)
 
         # Controles inferiores del panel central
         eval_footer = QVBoxLayout()
@@ -386,6 +441,7 @@ class PreTestView(QWidget):
         self.btn_skip_attempt = QPushButton("Saltar intento", center_panel)
         self.btn_skip_attempt.setProperty("variant", "ghost")
         self.btn_skip_attempt.setProperty("actionBtn", True)
+        self.btn_skip_attempt.setMinimumHeight(44)
         self.btn_skip_attempt.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.btn_skip_attempt.setCursor(Qt.PointingHandCursor)
         self.btn_skip_attempt.setToolTip("Salta este intento y lo cuenta como intento fallido.")
@@ -393,9 +449,12 @@ class PreTestView(QWidget):
         eval_footer.addWidget(self.btn_skip_attempt)
 
         self.btn_cancel = QPushButton("← Volver al menú", center_panel)
-        self.btn_cancel.setProperty("variant", "ghost")
+        self.btn_cancel.setProperty("variant", "link")
         self.btn_cancel.setProperty("actionBtn", True)
+        self.btn_cancel.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.btn_cancel.setMinimumHeight(44)
         self.btn_cancel.setCursor(Qt.PointingHandCursor)
+        self.btn_cancel.setStyleSheet(self._discreet_link_stylesheet())
         self.btn_cancel.clicked.connect(self.reject)
         eval_footer.addWidget(self.btn_cancel)
         cp.addLayout(eval_footer)
@@ -465,28 +524,30 @@ class PreTestView(QWidget):
 
         # Panel de recuperación para Pose Neutral Incompatible (R8.2 / R6.9)
         self.neutral_recovery_panel = QFrame(right_panel)
+        self.neutral_recovery_panel.setObjectName("pretestNeutralRecovery")
         self.neutral_recovery_panel.setStyleSheet(
-            f"QFrame {{ background-color: #241B0C; border: 1.5px solid {COLORS['warning']}; border-radius: 12px; }}"
+            f"QFrame#pretestNeutralRecovery {{ background-color: {COLORS['warning_bg']}; "
+            f"border: 1.5px solid {COLORS['warning']}; border-radius: 12px; }}"
         )
         nr_l = QVBoxLayout(self.neutral_recovery_panel)
         nr_l.setContentsMargins(14, 14, 14, 14)
         nr_l.setSpacing(10)
 
-        lbl_nr_title = QLabel("Referencia neutral incompatible", self.neutral_recovery_panel)
-        lbl_nr_title.setStyleSheet(
-            f"color: {COLORS['warning']}; font-size: 14px; font-weight: 700; border: none;"
+        self._lbl_nr_title = QLabel("Referencia neutral incompatible", self.neutral_recovery_panel)
+        self._lbl_nr_title.setStyleSheet(
+            f"color: {COLORS['warning_text']}; font-size: 14px; font-weight: 700; border: none; background: transparent;"
         )
-        nr_l.addWidget(lbl_nr_title)
+        nr_l.addWidget(self._lbl_nr_title)
 
-        lbl_nr_desc = QLabel(
+        self._lbl_nr_desc = QLabel(
             "Tu postura o encuadre difiere de la referencia guardada. No se modificó ningún dato.",
             self.neutral_recovery_panel,
         )
-        lbl_nr_desc.setWordWrap(True)
-        lbl_nr_desc.setStyleSheet(
-            f"color: {COLORS['text_secondary']}; font-size: 13px; border: none;"
+        self._lbl_nr_desc.setWordWrap(True)
+        self._lbl_nr_desc.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13px; border: none; background: transparent;"
         )
-        nr_l.addWidget(lbl_nr_desc)
+        nr_l.addWidget(self._lbl_nr_desc)
 
         self.btn_recal_new = QPushButton("Calibrar nueva configuración", self.neutral_recovery_panel)
         self.btn_recal_new.setProperty("variant", "primary")
@@ -521,7 +582,7 @@ class PreTestView(QWidget):
         self.lbl_failure_recommendation = QLabel("", self.failure_options_panel)
         self.lbl_failure_recommendation.setWordWrap(True)
         self.lbl_failure_recommendation.setStyleSheet(
-            f"color: {COLORS['warning']}; font-size: 13.5px; font-weight: 700; border: none;"
+            f"color: {COLORS['warning_text']}; font-size: 13.5px; font-weight: 700; border: none;"
         )
         fp_v.addWidget(self.lbl_failure_recommendation)
 
@@ -649,6 +710,9 @@ class PreTestView(QWidget):
             if btn_name not in {b for b, _ in ordered} and entry.get("samples"):
                 ordered.append((btn_name, str(entry.get("label", btn_name))))
 
+        self._ordered_buttons = list(ordered)
+        self._rebuild_buttons_progress_list()
+
         self.controller = PreTestController(
             profile_name=profile.name,
             buttons=ordered,
@@ -768,12 +832,12 @@ class PreTestView(QWidget):
         if obs.face_detected:
             self.lbl_cam_status.setText("Rostro detectado")
             self.lbl_cam_status.setStyleSheet(
-                f"color: {COLORS['success']}; font-size: 12.5px; font-weight: 700;"
+                f"color: {COLORS['success_text']}; font-size: 12.5px; font-weight: 700;"
             )
         else:
             self.lbl_cam_status.setText("Buscando rostro...")
             self.lbl_cam_status.setStyleSheet(
-                f"color: {COLORS['warning']}; font-size: 12.5px; font-weight: 600;"
+                f"color: {COLORS['warning_text']}; font-size: 12.5px; font-weight: 600;"
             )
 
     def _on_raw_features(self, obs: FaceObservation, raw_vec: Optional[np.ndarray]) -> None:
@@ -820,8 +884,142 @@ class PreTestView(QWidget):
         st = self.controller.register_failed_attempt(time.perf_counter())
         self._render_status(st)
 
+    def _rebuild_buttons_progress_list(self) -> None:
+        while self._progress_list_layout.count():
+            item = self._progress_list_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.deleteLater()
+        self._progress_item_labels.clear()
+
+        for btn_name, btn_label in self._ordered_buttons:
+            lbl = QLabel(f"○ {btn_name}", self._progress_list_host)
+            lbl.setToolTip(f"{btn_name}: «{btn_label}»")
+            lbl.setStyleSheet(
+                f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 500; "
+                "padding: 4px 8px; border-radius: 7px; border: none; background: transparent;"
+            )
+            self._progress_list_layout.addWidget(lbl)
+            self._progress_item_labels.append(lbl)
+        self._progress_list_layout.addStretch(1)
+
+    def _update_buttons_progress_list(self, st: PreTestStatus) -> None:
+        for idx, ((btn_name, _btn_label), lbl) in enumerate(
+            zip(self._ordered_buttons, self._progress_item_labels)
+        ):
+            if st.phase == PreTestPhase.APPROVED:
+                lbl.setText(f"✓ {btn_name}")
+                lbl.setStyleSheet(
+                    f"color: {COLORS['success_text']}; font-size: 13px; font-weight: 600; "
+                    "padding: 4px 8px; border-radius: 7px; border: none; background: transparent;"
+                )
+            elif st.phase in (PreTestPhase.CHECKING_NEUTRAL, PreTestPhase.NEUTRAL_INCOMPATIBLE):
+                lbl.setText(f"○ {btn_name}")
+                lbl.setStyleSheet(
+                    f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 500; "
+                    "padding: 4px 8px; border-radius: 7px; border: none; background: transparent;"
+                )
+            elif idx < st.step_index:
+                lbl.setText(f"✓ {btn_name}")
+                lbl.setStyleSheet(
+                    f"color: {COLORS['success_text']}; font-size: 13px; font-weight: 600; "
+                    "padding: 4px 8px; border-radius: 7px; border: none; background: transparent;"
+                )
+            elif idx == st.step_index:
+                if st.phase == PreTestPhase.RECOGNIZED_FLASH:
+                    lbl.setText(f"✓ {btn_name}")
+                    lbl.setStyleSheet(
+                        f"color: {COLORS['success_text']}; background-color: {COLORS['success_bg']}; "
+                        "font-size: 13px; font-weight: 700; padding: 4px 8px; border-radius: 7px; border: none;"
+                    )
+                elif st.phase == PreTestPhase.FAILED:
+                    lbl.setText(f"✕ {btn_name}")
+                    lbl.setStyleSheet(
+                        f"color: {COLORS['danger_text']}; background-color: {COLORS['danger_bg']}; "
+                        "font-size: 13px; font-weight: 700; padding: 4px 8px; border-radius: 7px; border: none;"
+                    )
+                else:
+                    lbl.setText(f"● {btn_name}")
+                    lbl.setStyleSheet(
+                        f"color: {COLORS['accent']}; background-color: {COLORS['accent_soft']}; "
+                        "font-size: 13px; font-weight: 700; padding: 4px 8px; border-radius: 7px; border: none;"
+                    )
+            else:
+                lbl.setText(f"○ {btn_name}")
+                lbl.setStyleSheet(
+                    f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 500; "
+                    "padding: 4px 8px; border-radius: 7px; border: none; background: transparent;"
+                )
+
+    def apply_theme(self) -> None:
+        style_scroll_area(self._scroll, self._content)
+        style_scroll_area(self.right_scroll)
+        self.lbl_game_badge.setStyleSheet(tag_stylesheet("ac"))
+        self.lbl_camera_preview.setStyleSheet(
+            f"background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 10px; "
+            f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 600; padding: 0px;"
+        )
+        self.lbl_sensitivity_val.setStyleSheet(
+            f"color: {COLORS['accent']}; font-size: 13.5px; font-weight: 700;"
+        )
+        self.btn_no_gestures.setStyleSheet(self._discreet_link_stylesheet())
+        self.btn_cancel.setStyleSheet(self._discreet_link_stylesheet())
+        self.buttons_progress_card.setStyleSheet(
+            f"QFrame#pretestButtonsProgressCard {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        self._lbl_progress_list_title.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 11.5px; font-weight: 700; "
+            "letter-spacing: 0.6px; border: none; background: transparent;"
+        )
+        self._progress_scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+        )
+        if self._progress_scroll.viewport() is not None:
+            self._progress_scroll.viewport().setStyleSheet("background: transparent; border: none;")
+        self.guide_card.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        self.lbl_guide_subcue.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; border: none;"
+        )
+        self.lbl_guide_instruction.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13.5px; border: none;"
+        )
+        self.neutral_recovery_panel.setStyleSheet(
+            f"QFrame#pretestNeutralRecovery {{ background-color: {COLORS['warning_bg']}; "
+            f"border: 1.5px solid {COLORS['warning']}; border-radius: 12px; }}"
+        )
+        self._lbl_nr_title.setStyleSheet(
+            f"color: {COLORS['warning_text']}; font-size: 14px; font-weight: 700; border: none; background: transparent;"
+        )
+        self._lbl_nr_desc.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13px; border: none; background: transparent;"
+        )
+        self.failure_options_panel.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1.5px solid {COLORS['warning']}; border-radius: 12px; }}"
+        )
+        self.lbl_failure_recommendation.setStyleSheet(
+            f"color: {COLORS['warning_text']}; font-size: 13.5px; font-weight: 700; border: none;"
+        )
+        self.lbl_failure_affected_games.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 12.5px; border: none;"
+        )
+        self.lbl_status.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px;")
+        if self._last_status is not None:
+            self._render_status(self._last_status)
+        self.avatar_widget.update()
+
     def _render_status(self, st: PreTestStatus) -> None:
-        self.lbl_status.setText(_clean_status_message(st.message))
+        self._last_status = st
+        self._update_buttons_progress_list(st)
+        self.lbl_status.setText(
+            "" if st.phase == PreTestPhase.RECOGNIZED_FLASH else _clean_status_message(st.message)
+        )
         self.lbl_attempts.setText(
             f"Intentos usados: {st.attempts_used}/{st.max_attempts}  |  "
             f"Activaciones exitosas: {st.successful_activations}/{st.total_steps}"
@@ -841,7 +1039,7 @@ class PreTestView(QWidget):
             )
             self.lbl_top_left_button.setText("Botón: Pose neutral")
             self.lbl_top_left_button.setStyleSheet(
-                f"font-size: 14px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+                f"font-size: 14px; font-weight: 800; color: {COLORS['accent']}; border: none; background: transparent;"
             )
             self.lbl_top_left_label.setText(
                 f"Mira al frente en reposo ({len(self._neutral_samples)}/8)"
@@ -850,7 +1048,7 @@ class PreTestView(QWidget):
             self.lbl_step.setText("Paso previo — Compatibilidad neutral")
             self.lbl_target_button.setText("Mira al frente en reposo")
             self.lbl_target_button.setStyleSheet(
-                f"font-size: 24px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+                f"font-size: 24px; font-weight: 800; color: {COLORS['accent']}; border: none; background: transparent;"
             )
             self.lbl_target_label.setText(
                 f"Verificando referencia neutral ({len(self._neutral_samples)}/8)..."
@@ -860,6 +1058,9 @@ class PreTestView(QWidget):
                 f"Verificación neutral: {len(self._neutral_samples)}/8"
             )
             self.lbl_guide_cue.setText("Pose neutral")
+            self.lbl_guide_cue.setStyleSheet(
+                f"color: {COLORS['accent']}; font-size: 15px; font-weight: 800; border: none;"
+            )
             self.lbl_guide_subcue.setText("Relaja el rostro y mira hacia la cámara")
             self.lbl_guide_instruction.setText(
                 "Estamos comprobando que tu encuadre y expresión en reposo coincidan con la configuración guardada."
@@ -879,20 +1080,22 @@ class PreTestView(QWidget):
             self.btn_skip_attempt.hide()
 
             self.top_left_indicator.setStyleSheet(
-                f"QFrame {{ background-color: #241B0C; border: 2px solid {COLORS['warning']}; border-radius: 12px; }}"
+                f"QFrame {{ background-color: {COLORS['warning_bg']}; "
+                f"border: 2px solid {COLORS['warning']}; border-radius: 12px; }}"
             )
             self.lbl_top_left_button.setText("Pose neutral: Incompatible")
             self.lbl_top_left_button.setStyleSheet(
-                f"font-size: 14px; font-weight: 800; color: {COLORS['warning']}; border: none;"
+                f"font-size: 14px; font-weight: 800; color: {COLORS['warning_text']}; border: none; background: transparent;"
             )
             self.lbl_top_left_label.setText("No se sobrescribió la configuración")
             self.target_card.setStyleSheet(
-                f"QFrame[card='true'] {{ background-color: #241B0C; border: 1.5px solid {COLORS['warning']}; border-radius: 14px; }}"
+                f"QFrame[card='true'] {{ background-color: {COLORS['warning_bg']}; "
+                f"border: 1.5px solid {COLORS['warning']}; border-radius: 14px; }}"
             )
             self.lbl_step.setText("Referencia neutral no compatible")
             self.lbl_target_button.setText("Ajuste requerido")
             self.lbl_target_button.setStyleSheet(
-                f"font-size: 24px; font-weight: 800; color: {COLORS['warning']}; border: none;"
+                f"font-size: 24px; font-weight: 800; color: {COLORS['warning_text']}; border: none; background: transparent;"
             )
             self.lbl_target_label.setText(
                 "Tu postura o encuadre difiere de la referencia guardada. Elige una opción en el panel derecho."
@@ -919,7 +1122,7 @@ class PreTestView(QWidget):
                 f"Botón: {st.current_button} · «{st.current_label}»"
             )
             self.lbl_top_left_button.setStyleSheet(
-                f"font-size: 14px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+                f"font-size: 14px; font-weight: 800; color: {COLORS['accent']}; border: none; background: transparent;"
             )
             self.lbl_top_left_label.setText(f"Etiqueta: «{st.current_label}»")
             self.target_card.setStyleSheet("")
@@ -929,7 +1132,7 @@ class PreTestView(QWidget):
             )
             self.lbl_target_button.setText(st.current_button)
             self.lbl_target_button.setStyleSheet(
-                f"font-size: 26px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+                f"font-size: 26px; font-weight: 800; color: {COLORS['accent']}; border: none; background: transparent;"
             )
             self.lbl_target_label.setText(f"Tu gesto: «{st.current_label}»")
             timeout_s = self.controller.config.attempt_timeout_s if self.controller else 8.0
@@ -938,10 +1141,13 @@ class PreTestView(QWidget):
             self.lbl_time_remaining.setText(f"Tiempo restante: {st.remaining_s:.1f} s")
 
             self.lbl_guide_cue.setText(st.current_button)
+            self.lbl_guide_cue.setStyleSheet(
+                f"color: {COLORS['accent']}; font-size: 15px; font-weight: 800; border: none;"
+            )
             self.lbl_guide_subcue.setText(f"«{st.current_label}»")
             self.lbl_guide_instruction.setText(
                 f"Realiza el gesto «{st.current_label}» para activar {st.current_button} y "
-                "mantenlo un instante hasta ver el destello verde «¡Reconocido!»."
+                "mantenlo un instante hasta completar la verificación."
             )
             av_key = ("gesture", st.current_button, st.current_label)
             if av_key != self._last_avatar_key:
@@ -952,27 +1158,36 @@ class PreTestView(QWidget):
             return
 
         if st.phase == PreTestPhase.RECOGNIZED_FLASH and st.current_button is not None:
-            # R8.9 [C]: destello verde «¡Reconocido!»
+            # R8.9 [C]: único indicador claro de éxito «¡Reconocido!» y guía derecha actualizada
             self.top_left_indicator.setStyleSheet(
-                f"QFrame {{ background-color: #0E2416; border: 2px solid {COLORS['success']}; border-radius: 12px; }}"
+                f"QFrame {{ background-color: {COLORS['success_bg']}; "
+                f"border: 2px solid {COLORS['success']}; border-radius: 12px; }}"
             )
-            self.lbl_top_left_button.setText(f"¡Reconocido! — {st.current_button}")
+            self.lbl_top_left_button.setText(f"Botón: {st.current_button}")
             self.lbl_top_left_button.setStyleSheet(
-                f"font-size: 14px; font-weight: 800; color: {COLORS['success']}; border: none;"
+                f"font-size: 14px; font-weight: 800; color: {COLORS['success_text']}; border: none; background: transparent;"
             )
-            self.lbl_top_left_label.setText(f"Etiqueta: «{st.current_label}»")
+            self.lbl_top_left_label.setText(f"Verificado · «{st.current_label}»")
             self.target_card.setStyleSheet(
-                f"QFrame[card='true'] {{ background-color: #0E2416; border: 1.5px solid {COLORS['success']}; border-radius: 14px; }}"
+                f"QFrame[card='true'] {{ background-color: {COLORS['success_bg']}; "
+                f"border: 2px solid {COLORS['success']}; border-radius: 14px; }}"
             )
-            self.lbl_target_button.setText(f"¡Reconocido! — {st.current_button}")
+            self.lbl_target_button.setText(f"✓ ¡Reconocido! — {st.current_button}")
             self.lbl_target_button.setStyleSheet(
-                f"font-size: 28px; font-weight: 800; color: {COLORS['success']}; border: none;"
+                f"font-size: 26px; font-weight: 800; color: {COLORS['success_text']}; border: none; background: transparent;"
             )
             self.lbl_target_label.setText(f"Gesto «{st.current_label}» verificado correctamente.")
             self.progress_time.setValue(100)
-            self.lbl_time_remaining.setText("¡Reconocido!")
-            self.lbl_guide_cue.setText("¡Reconocido!")
-            self.lbl_guide_subcue.setText(f"{st.current_button} verificado")
+            self.lbl_time_remaining.setText("Pasando al siguiente botón...")
+            self.lbl_guide_cue.setText(st.current_button)
+            self.lbl_guide_cue.setStyleSheet(
+                f"color: {COLORS['success_text']}; font-size: 15px; font-weight: 800; border: none;"
+            )
+            self.lbl_guide_subcue.setText(f"«{st.current_label}»")
+            self.lbl_guide_instruction.setText(
+                f"¡Bien hecho! El gesto de {st.current_button} ya fue verificado. "
+                "Relaja el rostro y prepárate para el siguiente paso."
+            )
             return
 
         if st.phase == PreTestPhase.APPROVED:
@@ -994,20 +1209,22 @@ class PreTestView(QWidget):
             self.btn_skip_attempt.hide()
 
             self.top_left_indicator.setStyleSheet(
-                f"QFrame {{ background-color: #291214; border: 2px solid {COLORS['danger']}; border-radius: 12px; }}"
+                f"QFrame {{ background-color: {COLORS['danger_bg']}; "
+                f"border: 2px solid {COLORS['danger']}; border-radius: 12px; }}"
             )
             self.lbl_top_left_button.setText(f"Prueba pausada — {st.failed_button}")
             self.lbl_top_left_button.setStyleSheet(
-                f"font-size: 14px; font-weight: 800; color: {COLORS['danger']}; border: none;"
+                f"font-size: 14px; font-weight: 800; color: {COLORS['danger_text']}; border: none; background: transparent;"
             )
             self.lbl_top_left_label.setText("2/2 intentos fallidos — Elige una opción")
             self.target_card.setStyleSheet(
-                f"QFrame[card='true'] {{ background-color: #291214; border: 1.5px solid {COLORS['danger']}; border-radius: 14px; }}"
+                f"QFrame[card='true'] {{ background-color: {COLORS['danger_bg']}; "
+                f"border: 1.5px solid {COLORS['danger']}; border-radius: 14px; }}"
             )
             self.lbl_step.setText("Prueba previa pausada (2/2 intentos fallidos)")
             self.lbl_target_button.setText(f"Fallo en: {st.failed_button}")
             self.lbl_target_button.setStyleSheet(
-                f"font-size: 26px; font-weight: 800; color: {COLORS['danger']}; border: none;"
+                f"font-size: 26px; font-weight: 800; color: {COLORS['danger_text']}; border: none; background: transparent;"
             )
             self.lbl_target_label.setText(
                 f"No se pudo reconocer «{st.failed_button}» tras 2 intentos. "

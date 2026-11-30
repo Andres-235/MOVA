@@ -33,7 +33,7 @@
   },
   "game_titles": {
     "prototipo:pong": "pong",
-    "prototipo:sokoban": "sokoban",
+    "prototipo:sokoban": "Sokoban",
     "prototipo:tictactoe": "tictactoe",
     "prototipo:snake": "snake",
     "atari2600:rom:sheepitup_ntsc": "rom:sheepitup_ntsc",

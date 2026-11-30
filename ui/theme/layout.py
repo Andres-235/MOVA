@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import tempfile
 from typing import Optional
 
 import cv2
@@ -84,7 +85,11 @@ DARK_COLORS: dict[str, str] = {
     "input_disabled_text": "#5B6375",
     "btn_hover_bg": "#252A38",
     "primary_focus_border": "#FFFFFF",
-    "success_text": "#07190D",
+    "checkbox_border": "#64748B",
+    "success_btn_text": "#07190D",
+    "success_text": "#30D158",
+    "warning_text": "#FF9F0A",
+    "danger_text": "#FF453A",
     "continue_grad_0": "#171D2B",
     "continue_grad_1": "#162235",
 }
@@ -120,7 +125,11 @@ LIGHT_COLORS: dict[str, str] = {
     "input_disabled_text": "#9CA3AF",
     "btn_hover_bg": "#DCE4F0",
     "primary_focus_border": "#111827",
-    "success_text": "#FFFFFF",
+    "checkbox_border": "#64748B",
+    "success_btn_text": "#FFFFFF",
+    "success_text": "#15803D",
+    "warning_text": "#B45309",
+    "danger_text": "#B91C1C",
     "continue_grad_0": "#EBF2FC",
     "continue_grad_1": "#E2ECFA",
 }
@@ -228,6 +237,16 @@ SVG_ICONS: dict[str, str] = {
         '<circle cx="12" cy="12" r="1"/>'
         '<circle cx="19" cy="12" r="1"/>'
         '<circle cx="5" cy="12" r="1"/>'
+    ),
+    "eye": (
+        '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>'
+        '<circle cx="12" cy="12" r="3"/>'
+    ),
+    "eye_off": (
+        '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/>'
+        '<path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/>'
+        '<path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/>'
+        '<line x1="2" y1="2" x2="22" y2="22"/>'
     ),
 }
 
@@ -436,9 +455,53 @@ COVER_GRADIENTS: tuple[tuple[str, str], ...] = (
     ("#84cc16", "#365314"),
 )
 
+_CHECKBOX_SVG_CONTENT: str = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" '
+    'fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" '
+    'stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+)
+
+
+def _theme_cache_dir() -> Path:
+    cache_dir = Path(tempfile.gettempdir()) / "mova_theme_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+def ensure_checkbox_svg() -> str:
+    """Genera `mova_check.svg` en caché temporal y devuelve su ruta con barras normales (`/`) para QSS."""
+    svg_path = _theme_cache_dir() / "mova_check.svg"
+    try:
+        if not svg_path.exists() or svg_path.read_text(encoding="utf-8") != _CHECKBOX_SVG_CONTENT:
+            svg_path.write_text(_CHECKBOX_SVG_CONTENT, encoding="utf-8")
+    except Exception:
+        svg_path = Path(tempfile.gettempdir()) / "mova_check.svg"
+        svg_path.write_text(_CHECKBOX_SVG_CONTENT, encoding="utf-8")
+    return svg_path.as_posix()
+
+
+def ensure_combo_arrow_svg(color: str, theme_key: str) -> str:
+    """Genera el SVG de flecha para `QComboBox::down-arrow` en caché temporal y devuelve su ruta POSIX."""
+    svg_xml = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" '
+        f'fill="none" stroke="{color}" stroke-width="2.6" stroke-linecap="round" '
+        'stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>'
+    )
+    svg_path = _theme_cache_dir() / f"mova_combo_arrow_{theme_key}.svg"
+    try:
+        if not svg_path.exists() or svg_path.read_text(encoding="utf-8") != svg_xml:
+            svg_path.write_text(svg_xml, encoding="utf-8")
+    except Exception:
+        svg_path = Path(tempfile.gettempdir()) / f"mova_combo_arrow_{theme_key}.svg"
+        svg_path.write_text(svg_xml, encoding="utf-8")
+    return svg_path.as_posix()
+
+
 def build_stylesheet(theme_mode: str = "system") -> str:
     """Construye la hoja de estilos QSS global para el tema resuelto (`dark` o `light`)."""
     p = get_theme_palette(theme_mode)
+    check_svg_url = ensure_checkbox_svg()
+    arrow_svg_url = ensure_combo_arrow_svg(p["text_secondary"], p["theme"])
     return f"""
 QMainWindow, QDialog {{
     background-color: {p["bg_app"]};
@@ -604,7 +667,7 @@ QPushButton[variant="link"]:focus {{
 
 QPushButton[variant="success"] {{
     background-color: {p["success"]};
-    color: {p["success_text"]};
+    color: {p["success_btn_text"]};
     border: 2px solid {p["success"]};
     font-weight: 700;
     min-height: 44px;
@@ -617,7 +680,7 @@ QPushButton[variant="success"]:hover {{
 
 QPushButton[variant="danger"] {{
     background-color: transparent;
-    color: {p["danger"]};
+    color: {p["danger_text"]};
     border: 2px solid {p["border"]};
     font-weight: 600;
 }}
@@ -646,7 +709,7 @@ QPushButton[variant="dangerSolid"]:hover {{
 
 QPushButton[variant="warning"] {{
     background-color: {p["warning_bg"]};
-    color: {p["warning"]};
+    color: {p["warning_text"]};
     border: 2px solid {p["warning"]};
     font-weight: 700;
 }}
@@ -690,8 +753,16 @@ QLineEdit:disabled, QComboBox:disabled {{
 }}
 
 QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
     border: none;
-    width: 26px;
+    width: 28px;
+}}
+
+QComboBox::down-arrow {{
+    image: url({arrow_svg_url});
+    width: 14px;
+    height: 14px;
 }}
 
 QComboBox QAbstractItemView {{
@@ -718,16 +789,26 @@ QCheckBox:focus {{
 }}
 
 QCheckBox::indicator {{
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     border-radius: 6px;
-    border: 2px solid {p["border_strong"]};
-    background-color: {p["bg_elevated"]};
+    border: 2px solid {p["checkbox_border"]};
+    background-color: {p["bg_surface"]};
+}}
+
+QCheckBox::indicator:hover {{
+    border-color: {p["accent"]};
 }}
 
 QCheckBox::indicator:checked {{
     background-color: {p["accent"]};
-    border-color: {p["accent"]};
+    border: 2px solid {p["accent"]};
+    image: url({check_svg_url});
+}}
+
+QCheckBox::indicator:disabled {{
+    background-color: {p["disabled_bg"]};
+    border-color: {p["disabled_border"]};
 }}
 
 QRadioButton {{
@@ -977,9 +1058,9 @@ def apply_app_theme(app: Optional[QApplication], theme_mode: str = "system") -> 
 def tag_stylesheet(kind: str) -> str:
     """Devuelve estilos de chip informativo no clicable (`ok`, `no`, `in`, `ac`, `mu`)."""
     palette = {
-        "ok": (COLORS["success_bg"], COLORS["success"]),
-        "no": (COLORS["warning_bg"], COLORS["warning"]),
-        "in": (COLORS["danger_bg"], COLORS["danger"]),
+        "ok": (COLORS["success_bg"], COLORS["success_text"]),
+        "no": (COLORS["warning_bg"], COLORS["warning_text"]),
+        "in": (COLORS["danger_bg"], COLORS["danger_text"]),
         "ac": (COLORS["accent_soft"], COLORS["accent"]),
         "mu": (COLORS["bg_elevated"], COLORS["text_muted"]),
     }

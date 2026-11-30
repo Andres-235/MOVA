@@ -3192,6 +3192,7 @@ class MainWindow(QMainWindow):
         self.home_view.apply_theme()
         self.games_view.apply_theme()
         self.retroarch_view.apply_theme()
+        self.pretest_view.apply_theme()
 
         for scroll_area in self.stack.findChildren(QScrollArea):
             style_scroll_area(scroll_area)

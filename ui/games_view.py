@@ -36,6 +36,7 @@ from recognition.library import ConfigurationLibrary
 from recognition.storage import CalibrationProfile
 from ui.theme.layout import (
     COLORS,
+    CONSOLE_DISPLAY_TITLES,
     LAYOUT,
     SVG_ICONS,
     cover_gradient,
@@ -54,7 +55,11 @@ _RULE_CODE_RE = re.compile(
 )
 _META_BRACKET_RE = re.compile(
     r"\[(?:PAUSA|PAUSE|HOLD|MANTENER|OPCIONAL|OBLIGATORIO|REQUERIDO|"
-    r"CONFIRMAR|CONFIRMACI[ÓO]N|MENU|MEN[ÚU]|MODO|NOTA|INFO|AUTO|PROTOTIPO)[^\]]*\]",
+    r"CONFIRMAR|CONFIRMACI[ÓO]N|MENU|MEN[ÚU]|MODO|NOTA|INFO|AUTO|PROTOTIPO|GENERAL)[^\]]*\]",
+    re.IGNORECASE,
+)
+_TECH_TEXT_RE = re.compile(
+    r"(?:\[\s*GENERAL\s*\]|\b\d+\s*/\s*\d+\s*entradas?\b|\bControl\s+Prototipo\b)",
     re.IGNORECASE,
 )
 _KEY_BRACKET_RE = re.compile(r"\[[^\]]+\]")
@@ -95,6 +100,7 @@ class GamesView(QWidget):
         self._selected_game_id: str = MINIGAME_CATALOG[0].id
         self._saved_configs: list[tuple[Path, CalibrationProfile]] = []
         self._active_profile_obj: Optional[CalibrationProfile] = None
+        self._console_general_status: dict[str, bool] = {}
         self._avatar_preview_btn: str = ""
         self._avatar_pill_buttons: dict[str, QPushButton] = {}
         self._avatar_guide_expanded: bool = False
@@ -113,38 +119,31 @@ class GamesView(QWidget):
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        self._scroll = scroll
-        content = QWidget(scroll)
-        self._content = content
-        root = QVBoxLayout(content)
-        root.setContentsMargins(
+        outer.setContentsMargins(
             LAYOUT.page_margin_x,
             LAYOUT.page_margin_y,
             LAYOUT.page_margin_x,
-            LAYOUT.page_margin_x,
+            16,
         )
-        root.setSpacing(14)
+        outer.setSpacing(0)
 
         center_row = QHBoxLayout()
         center_row.setContentsMargins(0, 0, 0, 0)
         center_row.setSpacing(0)
         center_row.addStretch(1)
 
-        container = QWidget(content)
+        container = QWidget(self)
         self._container = container
         container.setMaximumWidth(LAYOUT.page_max_width)
-        container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         cv = QVBoxLayout(container)
         cv.setContentsMargins(0, 0, 0, 0)
-        cv.setSpacing(14)
+        cv.setSpacing(12)
 
-        # 1. Barra compacta superior de cambio rápido de consola (5 píldoras)
+        # 1. Barra compacta superior de cambio rápido de consola (5 píldoras unificadas)
         self.console_bar = ConsoleQuickBar(active_console="prototipo", parent=container)
         self.console_bar.console_selected.connect(self._on_console_pill_clicked)
+        self._normalize_console_bar()
         cv.addWidget(self.console_bar)
 
         # Cabecera con botón Volver + título
@@ -179,7 +178,7 @@ class GamesView(QWidget):
         self.lbl_env_banner = QLabel("")
         self.lbl_env_banner.setWordWrap(True)
         self.lbl_env_banner.setStyleSheet(
-            f"color: {COLORS['warning']}; font-weight: 600; font-size: 13px; border: none;"
+            f"color: {COLORS['warning_text']}; font-weight: 600; font-size: 13px; border: none;"
         )
         eb_l.addWidget(self.lbl_env_banner)
         self.env_banner.hide()
@@ -211,7 +210,7 @@ class GamesView(QWidget):
         self.general_banner.hide()
         cv.addWidget(self.general_banner)
 
-        # Barra de búsqueda, filtro y + Nueva configuración
+        # Barra de búsqueda, filtro con etiqueta clara + flecha y + Nueva configuración
         filter_row = QHBoxLayout()
         filter_row.setSpacing(10)
 
@@ -221,11 +220,18 @@ class GamesView(QWidget):
         self.search_minigame.textChanged.connect(self._filter_minigames)
         filter_row.addWidget(self.search_minigame)
 
+        self._lbl_filter = QLabel("Filtrar:", container)
+        self._lbl_filter.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13px; font-weight: 600;"
+        )
+        filter_row.addWidget(self._lbl_filter)
+
         self.combo_filter = QComboBox()
         self.combo_filter.addItem("Todos", "todos")
         self.combo_filter.addItem("Aprobados", "ok")
         self.combo_filter.addItem("Favoritos", "fav")
-        self.combo_filter.setFixedWidth(140)
+        self.combo_filter.setFixedWidth(152)
+        self.combo_filter.setToolTip("Filtrar lista de juegos")
         self.combo_filter.currentIndexChanged.connect(lambda _: self._filter_minigames())
         filter_row.addWidget(self.combo_filter)
 
@@ -237,12 +243,19 @@ class GamesView(QWidget):
         filter_row.addStretch()
         cv.addLayout(filter_row)
 
-        # 2. Cuerpo en 2 columnas: 2fr (cuadrícula de juegos) + 1fr (panel lateral derecho con ▶ Jugar)
+        # 2. Cuerpo en 2 columnas: izquierda con scroll propio + panel derecho sticky fijo
         two_col = QHBoxLayout()
+        two_col.setContentsMargins(0, 0, 0, 0)
         two_col.setSpacing(18)
 
-        # Columna izquierda: cuadrícula de los 5 minijuegos propios + diagrama de control
-        left_col = QVBoxLayout()
+        # Columna izquierda con scroll independiente (cuadrícula de juegos + diagrama del control)
+        scroll = QScrollArea(container)
+        scroll.setWidgetResizable(True)
+        self._scroll = scroll
+        content = QWidget(scroll)
+        self._content = content
+        left_col = QVBoxLayout(content)
+        left_col.setContentsMargins(0, 2, 8, 16)
         left_col.setSpacing(14)
 
         self._games_grid = QGridLayout()
@@ -257,7 +270,7 @@ class GamesView(QWidget):
                 color_index=idx,
                 is_favorite=False,
                 selected=(idx == 0),
-                parent=container,
+                parent=content,
             )
             card.clicked.connect(self._on_card_clicked)
             card.favorite_clicked.connect(self._on_fav_clicked)
@@ -265,24 +278,41 @@ class GamesView(QWidget):
             self._games_grid.addWidget(card, idx // 3, idx % 3)
         left_col.addLayout(self._games_grid)
 
-        self.controller_diagram = ControllerDiagramWidget(console_id="prototipo", parent=container)
+        self.controller_diagram = ControllerDiagramWidget(console_id="prototipo", parent=content)
         self._sanitize_controller_diagram_labels(refresh_raw=True)
+        self._style_controller_diagram()
         left_col.addWidget(self.controller_diagram)
         left_col.addStretch(1)
-        two_col.addLayout(left_col, stretch=2)
 
-        # Columna derecha: panel lateral con detalles + selector de config + checkbox + ▶ Jugar único
-        side_panel = QFrame(container)
+        scroll.setWidget(content)
+        style_scroll_area(scroll, content)
+        two_col.addWidget(scroll, stretch=2)
+
+        # Columna derecha fija (sticky): permanece siempre en pantalla al hacer scroll izquierdo
+        side_scroll = QScrollArea(container)
+        side_scroll.setWidgetResizable(True)
+        side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        side_scroll.setMinimumWidth(322)
+        side_scroll.setMaximumWidth(382)
+        side_scroll.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+        self._side_scroll = side_scroll
+
+        side_host = QWidget(side_scroll)
+        self._side_host = side_host
+        side_host_lay = QVBoxLayout(side_host)
+        side_host_lay.setContentsMargins(0, 2, 2, 12)
+        side_host_lay.setSpacing(0)
+
+        side_panel = QFrame(side_host)
+        self._side_panel = side_panel
         side_panel.setProperty("panel", True)
-        side_panel.setMinimumWidth(310)
-        side_panel.setMaximumWidth(370)
         sv = QVBoxLayout(side_panel)
         sv.setContentsMargins(20, 18, 20, 18)
         sv.setSpacing(10)
 
         self.side_cover = QFrame(side_panel)
         self.side_cover.setObjectName("sideCoverPreview")
-        self.side_cover.setFixedHeight(104)
+        self.side_cover.setFixedHeight(100)
         sc_v = QVBoxLayout(self.side_cover)
         sc_v.setContentsMargins(14, 10, 14, 10)
         sc_v.setAlignment(Qt.AlignCenter)
@@ -295,10 +325,25 @@ class GamesView(QWidget):
         sc_v.addWidget(self._lbl_side_cover_icon)
         sv.addWidget(self.side_cover)
 
+        # Título + botón compacto de corazón (favorito) al lado
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
+
         self.lbl_side_title = QLabel("")
         self.lbl_side_title.setProperty("role", "title")
         self.lbl_side_title.setWordWrap(True)
-        sv.addWidget(self.lbl_side_title)
+        title_row.addWidget(self.lbl_side_title, stretch=1)
+
+        self.btn_side_fav = QPushButton("♡", side_panel)
+        self.btn_side_fav.setCheckable(True)
+        self.btn_side_fav.setFixedSize(40, 40)
+        self.btn_side_fav.setCursor(Qt.PointingHandCursor)
+        self.btn_side_fav.setToolTip("Añadir a favoritos")
+        self.btn_side_fav.setAccessibleName("Alternar favorito")
+        self.btn_side_fav.clicked.connect(self._on_side_fav_clicked)
+        title_row.addWidget(self.btn_side_fav, alignment=Qt.AlignTop)
+        sv.addLayout(title_row)
 
         tag_row = QHBoxLayout()
         self.lbl_side_status = QLabel("Probado y aprobado")
@@ -341,7 +386,7 @@ class GamesView(QWidget):
 
         self.combo_config = QComboBox()
         self.combo_config.setMinimumHeight(38)
-        self.combo_config.currentIndexChanged.connect(lambda _: self._refresh_avatar_guide())
+        self.combo_config.currentIndexChanged.connect(self._on_config_combo_changed)
         gc_v.addWidget(self.combo_config)
 
         # Sensibilidad rápida
@@ -398,7 +443,7 @@ class GamesView(QWidget):
         )
         self.lbl_no_gestures_inline.setWordWrap(True)
         self.lbl_no_gestures_inline.setStyleSheet(
-            f"color: {COLORS['success']}; font-size: 12.5px; font-weight: 600;"
+            f"color: {COLORS['success_text']}; font-size: 12.5px; font-weight: 600;"
         )
         self.lbl_no_gestures_inline.hide()
         sv.addWidget(self.lbl_no_gestures_inline)
@@ -410,13 +455,6 @@ class GamesView(QWidget):
         self.btn_play.setCursor(Qt.PointingHandCursor)
         self.btn_play.clicked.connect(self._on_smart_play_clicked)
         sv.addWidget(self.btn_play)
-
-        self.btn_side_fav = QPushButton("♡ Añadir a favoritos")
-        self.btn_side_fav.setProperty("variant", "ghost")
-        self.btn_side_fav.setMinimumHeight(38)
-        self.btn_side_fav.setCursor(Qt.PointingHandCursor)
-        self.btn_side_fav.clicked.connect(self._on_side_fav_clicked)
-        sv.addWidget(self.btn_side_fav)
 
         self.lbl_cfg_title = QLabel("Configuración activa: Ninguna")
         self.lbl_cfg_title.setWordWrap(True)
@@ -487,32 +525,36 @@ class GamesView(QWidget):
         ag_v.addWidget(self.avatar_guide_body)
         sv.addWidget(self.avatar_guide_card)
 
-        sv.addStretch(1)
-        two_col.addWidget(side_panel, stretch=1, alignment=Qt.AlignTop)
+        side_host_lay.addWidget(side_panel)
+        side_host_lay.addStretch(1)
+        side_scroll.setWidget(side_host)
+        style_scroll_area(side_scroll, side_host)
+        two_col.addWidget(side_scroll, stretch=1)
 
         if hasattr(self.controller_diagram, "button_clicked"):
             self.controller_diagram.button_clicked.connect(self._preview_gesture_button)
         elif hasattr(self.controller_diagram, "button_selected"):
             self.controller_diagram.button_selected.connect(self._preview_gesture_button)
 
-        cv.addLayout(two_col)
+        cv.addLayout(two_col, stretch=1)
         center_row.addWidget(container, stretch=1000)
         center_row.addStretch(1)
-        root.addLayout(center_row)
-        root.addStretch(1)
-
-        scroll.setWidget(content)
-        style_scroll_area(scroll, content)
-        outer.addWidget(scroll)
+        outer.addLayout(center_row, stretch=1)
 
     def apply_theme(self) -> None:
         style_scroll_area(self._scroll, self._content)
+        style_scroll_area(self._side_scroll, self._side_host)
+        self._normalize_console_bar()
+        self._style_controller_diagram()
+        self._lbl_filter.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13px; font-weight: 600;"
+        )
         self.env_banner.setStyleSheet(
             f"QFrame {{ background-color: {COLORS['warning_bg']}; "
             f"border: 1px solid {COLORS['warning']}; border-radius: 12px; }}"
         )
         self.lbl_env_banner.setStyleSheet(
-            f"color: {COLORS['warning']}; font-weight: 600; font-size: 13px; border: none;"
+            f"color: {COLORS['warning_text']}; font-weight: 600; font-size: 13px; border: none;"
         )
         self.general_banner.setStyleSheet(
             f"QFrame {{ background-color: {COLORS['accent_soft']}; "
@@ -538,7 +580,7 @@ class GamesView(QWidget):
             f"QCheckBox {{ color: {COLORS['text_primary']}; font-weight: 600; padding: 4px 0 2px 0; }}"
         )
         self.lbl_no_gestures_inline.setStyleSheet(
-            f"color: {COLORS['success']}; font-size: 12.5px; font-weight: 600;"
+            f"color: {COLORS['success_text']}; font-size: 12.5px; font-weight: 600;"
         )
         self.avatar_guide_card.setStyleSheet(
             f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
@@ -575,7 +617,98 @@ class GamesView(QWidget):
             self.lbl_pretest_badge.setStyleSheet(tag_stylesheet("ok"))
         else:
             self.lbl_pretest_badge.setStyleSheet(tag_stylesheet("no"))
+        self._apply_fav_button_style(self.btn_side_fav.isChecked())
         self.avatar_preview.update()
+
+    def _apply_fav_button_style(self, is_fav: bool) -> None:
+        if is_fav:
+            self.btn_side_fav.setText("♥")
+            self.btn_side_fav.setToolTip("Quitar de favoritos")
+            self.btn_side_fav.setStyleSheet(
+                f"QPushButton {{ background-color: {COLORS['danger_bg']}; "
+                f"color: {COLORS['danger_text']}; border: 2px solid {COLORS['danger']}; "
+                "border-radius: 10px; font-size: 18px; font-weight: 700; padding: 0px; } "
+                f"QPushButton:hover {{ border-color: {COLORS['danger_text']}; }} "
+                f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+            )
+        else:
+            self.btn_side_fav.setText("♡")
+            self.btn_side_fav.setToolTip("Añadir a favoritos")
+            self.btn_side_fav.setStyleSheet(
+                f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
+                f"color: {COLORS['text_muted']}; border: 2px solid {COLORS['border']}; "
+                "border-radius: 10px; font-size: 18px; font-weight: 700; padding: 0px; } "
+                f"QPushButton:hover {{ color: {COLORS['danger_text']}; "
+                f"border-color: {COLORS['danger']}; background-color: {COLORS['danger_bg']}; }} "
+                f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+            )
+
+    @staticmethod
+    def _infer_console_id_from_pill(btn: QPushButton) -> Optional[str]:
+        cached = btn.property("_mova_console_id")
+        if isinstance(cached, str) and cached in CONSOLE_DISPLAY_TITLES:
+            return cached
+        blob = f"{btn.objectName()} {btn.text()} {btn.toolTip()}".lower()
+        if "atari" in blob:
+            cid = "atari2600"
+        elif "super nintendo" in blob or "snes" in blob:
+            cid = "snes"
+        elif "genesis" in blob or "sega" in blob or "mega drive" in blob:
+            cid = "genesis"
+        elif "prototipo" in blob or "cuadrado" in blob or "minijuego" in blob:
+            cid = "prototipo"
+        elif "nes" in blob:
+            cid = "nes"
+        else:
+            return None
+        btn.setProperty("_mova_console_id", cid)
+        return cid
+
+    def _normalize_console_bar(self) -> None:
+        """Unifica indicadores (●/○ sin mezclar ✓ y •) y nombres completos en la barra de consolas."""
+        for btn in self.console_bar.findChildren(QPushButton):
+            cid = self._infer_console_id_from_pill(btn)
+            if cid is None:
+                continue
+            full_name = CONSOLE_DISPLAY_TITLES[cid]
+            raw_txt = btn.text()
+            if cid in self._console_general_status:
+                has_gen = bool(self._console_general_status[cid])
+            else:
+                has_gen = ("✓" in raw_txt) or ("✔" in raw_txt) or ("●" in raw_txt)
+            indicator = "●" if has_gen else "○"
+            btn.setText(f"{indicator} {full_name}")
+            btn.setToolTip(
+                f"{full_name} — Configuración General lista"
+                if has_gen
+                else f"{full_name} — Configuración General pendiente"
+            )
+
+    def _style_controller_diagram(self) -> None:
+        """Aplica `COLORS['bg_surface']` a los cuadros de distribución del control respetando tema claro/oscuro."""
+        self.controller_diagram.setObjectName("controllerDiagramHost")
+        box_frame_css = (
+            f"QFrame[ctrlBox='true'] {{ background-color: {COLORS['bg_surface']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
+        )
+        box_btn_css = (
+            f"QPushButton {{ background-color: {COLORS['bg_surface']}; "
+            f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; "
+            "border-radius: 10px; padding: 6px 10px; font-weight: 600; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; "
+            f"border-color: {COLORS['accent']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        for frame in self.controller_diagram.findChildren(QFrame):
+            if isinstance(frame, QLabel):
+                continue
+            if frame.frameShape() in (QFrame.HLine, QFrame.VLine) or frame.maximumHeight() <= 3:
+                frame.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
+                continue
+            frame.setProperty("ctrlBox", True)
+            frame.setStyleSheet(box_frame_css)
+        for btn in self.controller_diagram.findChildren(QPushButton):
+            btn.setStyleSheet(box_btn_css)
 
     def _toggle_avatar_guide(self, checked: Optional[bool] = None) -> None:
         now_open = (not self._avatar_guide_expanded) if checked is None else bool(checked)
@@ -611,6 +744,7 @@ class GamesView(QWidget):
     def _format_diagram_line(cls, line: str, *, show_keys: bool) -> str:
         out = _RULE_CODE_RE.sub("", line)
         out = _META_BRACKET_RE.sub("", out)
+        out = _TECH_TEXT_RE.sub("", out)
         if show_keys:
             out = _TECLA_BACKTICK_RE.sub(r"[\1]", out)
         else:
@@ -618,10 +752,12 @@ class GamesView(QWidget):
             out = _KEY_BRACKET_RE.sub("", out)
         out = re.sub(r"\(\s*\)", "", out)
         out = re.sub(r"[ \t]{2,}", " ", out)
+        out = re.sub(r"\s*[·—|-]\s*$", "", out)
+        out = re.sub(r"^\s*[·—|-]\s*", "", out)
         return out.strip()
 
     def _sanitize_controller_diagram_labels(self, *, refresh_raw: bool = False) -> None:
-        """Limpia códigos de regla/pausa del diagrama y muestra teclas solo en modo sin gestos."""
+        """Limpia códigos técnicos del diagrama y muestra teclas solo en modo sin gestos."""
         for lbl in self.controller_diagram.findChildren(QLabel):
             raw = lbl.property("_raw_diagram_text")
             if refresh_raw or raw is None:
@@ -629,10 +765,16 @@ class GamesView(QWidget):
                 lbl.setProperty("_raw_diagram_text", raw)
             raw_str = str(raw or "")
             cleaned_lines = [
-                self._format_diagram_line(ln, show_keys=self._no_gestures)
+                cl
                 for ln in raw_str.splitlines()
+                if (cl := self._format_diagram_line(ln, show_keys=self._no_gestures))
             ]
-            lbl.setText("\n".join(cleaned_lines))
+            cleaned = "\n".join(cleaned_lines).strip()
+            lbl.setText(cleaned)
+            if not cleaned and raw_str.strip():
+                lbl.hide()
+            elif cleaned:
+                lbl.show()
 
     # ------------------------------------------------------------------
     # Selección de juego y botón único ▶ Jugar
@@ -652,6 +794,7 @@ class GamesView(QWidget):
         for gid, card in self._game_cards.items():
             card.set_selected(gid == game_id)
         self._preselect_last_config_for_game(game_id)
+        self._sync_active_config_label()
         self._render_side_panel()
 
     def _on_card_clicked(self, _console_id: str, game_id: str) -> None:
@@ -688,7 +831,10 @@ class GamesView(QWidget):
             if self._library is not None
             else False
         )
-        self.btn_side_fav.setText("♥ Quitar de favoritos" if is_fav else "♡ Añadir a favoritos")
+        self.btn_side_fav.blockSignals(True)
+        self.btn_side_fav.setChecked(is_fav)
+        self.btn_side_fav.blockSignals(False)
+        self._apply_fav_button_style(is_fav)
 
     def _on_smart_play_clicked(self) -> None:
         choice = self.combo_config.currentData()
@@ -731,9 +877,39 @@ class GamesView(QWidget):
             card.setVisible(matches_q and matches_f)
 
     def set_console_general_status(self, status_map: Mapping[str, bool]) -> None:
+        self._console_general_status = {str(k).strip().lower(): bool(v) for k, v in status_map.items()}
         self.console_bar.set_general_status(status_map)
+        self._normalize_console_bar()
         has_proto_gen = bool(status_map.get("prototipo", False))
         self.general_banner.setVisible((not has_proto_gen) and (not self._no_gestures))
+
+    def _on_config_combo_changed(self, _index: int = -1) -> None:
+        self._sync_active_config_label()
+        self._refresh_avatar_guide()
+
+    def _sync_active_config_label(self) -> None:
+        """Sincroniza la etiqueta inferior `Activa: «...»` con el perfil elegido en el combo."""
+        choice = self.combo_config.currentData()
+        if (
+            isinstance(choice, tuple)
+            and len(choice) == 2
+            and isinstance(choice[1], CalibrationProfile)
+        ):
+            prof = choice[1]
+            self._active_profile_name = prof.name
+            self._has_active_profile = True
+            self.lbl_cfg_title.setText(f"Activa: «{prof.name}»")
+            return
+        if self._saved_configs and choice == "__new__":
+            self.lbl_cfg_title.setText("Se creará una nueva configuración al jugar")
+            return
+        if self._saved_configs and choice == "__temp__":
+            self.lbl_cfg_title.setText("Se usará una configuración temporal al jugar")
+            return
+        if self._active_profile_obj is not None:
+            self.lbl_cfg_title.setText(f"Activa: «{self._active_profile_obj.name}»")
+            return
+        self.lbl_cfg_title.setText("Configuración activa: Ninguna")
 
     def refresh_console_configs(self) -> None:
         """Lista las configuraciones de `prototipo` en el combo del panel lateral."""
@@ -745,9 +921,8 @@ class GamesView(QWidget):
             configs = self._library.list_console_configs("prototipo")
             self._saved_configs = list(configs)
             for fpath, prof in configs:
-                tag = " [GENERAL]" if prof.is_general else ""
                 tip = self._library.format_config_tooltip("prototipo", prof)
-                self.combo_config.addItem(f"{prof.name}{tag}", (fpath, prof))
+                self.combo_config.addItem(prof.name, (fpath, prof))
                 self.combo_config.setItemData(
                     self.combo_config.count() - 1, tip, Qt.ToolTipRole
                 )
@@ -756,6 +931,7 @@ class GamesView(QWidget):
         self.combo_config.addItem("⚡ Configuración temporal", "__temp__")
         self.combo_config.blockSignals(False)
         self._preselect_last_config_for_game(self._selected_game_id)
+        self._sync_active_config_label()
         self._refresh_avatar_guide()
 
     def _current_preview_profile(self) -> Optional[CalibrationProfile]:
@@ -783,6 +959,7 @@ class GamesView(QWidget):
             }
             self.controller_diagram.set_console("prototipo", gesture_labels=labels_map)
             self._sanitize_controller_diagram_labels(refresh_raw=True)
+            self._style_controller_diagram()
             target = self._avatar_preview_btn
             if not target or target not in prof.buttons:
                 target = next(
@@ -812,11 +989,14 @@ class GamesView(QWidget):
         if self._library is None or not self._saved_configs:
             return
         last_name = (self._library.get_last_config_for_game("prototipo", game_id) or "").lower()
+        target_name = last_name
+        if not target_name and self._active_profile_obj is not None:
+            target_name = self._active_profile_obj.name.strip().lower()
         target_idx = 0
-        if last_name:
+        if target_name:
             for idx in range(len(self._saved_configs)):
                 _fp, prof = self._saved_configs[idx]
-                if prof.name.strip().lower() == last_name:
+                if prof.name.strip().lower() == target_name:
                     target_idx = idx
                     break
         self.combo_config.blockSignals(True)
@@ -838,6 +1018,7 @@ class GamesView(QWidget):
         _roms_by_console: dict[str, list[RomEntry]],
     ) -> None:
         self.console_bar.set_active_console("prototipo")
+        self._normalize_console_bar()
 
     def set_environment_warning(self, message: Optional[str]) -> None:
         if message:
@@ -880,19 +1061,11 @@ class GamesView(QWidget):
             self.btn_recal_one.setEnabled(False)
             self.controller_diagram.set_console("prototipo")
             self._sanitize_controller_diagram_labels(refresh_raw=True)
+            self._style_controller_diagram()
         else:
             self._has_active_profile = True
             self._active_profile_name = profile.name
-            try:
-                total_btns = len(get_controller_profile(profile.console).buttons)
-            except KeyError:
-                total_btns = 6
-            gen_tag = " [GENERAL]" if profile.is_general else ""
-            temp_tag = " [TEMPORAL]" if profile.is_temporary else ""
-            self.lbl_cfg_title.setText(
-                f"Activa: «{profile.name}»{gen_tag}{temp_tag} "
-                f"({len(profile.buttons)}/{total_btns} botones)"
-            )
+            self.lbl_cfg_title.setText(f"Activa: «{profile.name}»")
             self.set_sensitivity_value(profile.sensitivity)
             if pretest_passed_for_load:
                 self.lbl_pretest_badge.setText("Prueba previa verificada ✓")
@@ -910,6 +1083,7 @@ class GamesView(QWidget):
                 }
                 self.controller_diagram.set_console("prototipo", gesture_labels=labels_map)
             self._sanitize_controller_diagram_labels(refresh_raw=True)
+            self._style_controller_diagram()
 
         self.refresh_console_configs()
         self.refresh_scores()

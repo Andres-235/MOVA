@@ -351,6 +351,7 @@ class ProfilesView(QWidget):
         top.setSpacing(10)
 
         btn_toggle = QPushButton(f"  {prof.name}", header_row_w)
+        btn_toggle.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         btn_toggle.setCursor(Qt.PointingHandCursor)
         btn_toggle.setMinimumHeight(44)
         btn_toggle.setIcon(
@@ -421,6 +422,7 @@ class ProfilesView(QWidget):
         # Acciones principales: Usar / Recalibrar todo / Más ▾
         btn_use = QPushButton("En uso" if is_active else "Usar", header_row_w)
         btn_use.setProperty("variant", "primary" if ((not is_active) and compat) else "ghost")
+        btn_use.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         btn_use.setEnabled((not is_active) and compat)
         if not compat:
             btn_use.setToolTip("Calibrada con una versión anterior; recalibra para activar")
@@ -435,6 +437,7 @@ class ProfilesView(QWidget):
 
         btn_full = QPushButton("Recalibrar todo", header_row_w)
         btn_full.setProperty("variant", "primary" if not compat else "ghost")
+        btn_full.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         btn_full.setCursor(Qt.PointingHandCursor)
         btn_full.setMinimumHeight(40)
         btn_full.clicked.connect(
@@ -445,8 +448,19 @@ class ProfilesView(QWidget):
         btn_more = QPushButton("Más ▾", header_row_w)
         btn_more.setProperty("variant", "ghost")
         btn_more.setProperty("hideMenuIndicator", True)
+        btn_more.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         btn_more.setCursor(Qt.PointingHandCursor)
         btn_more.setMinimumHeight(40)
+        btn_more.setFixedWidth(86)
+        btn_more.setStyleSheet(
+            "QPushButton { background-color: transparent; "
+            f"color: {COLORS['text_primary']}; border: 2px solid {COLORS['border']}; "
+            "border-radius: 10px; padding: 6px 8px; font-size: 14px; font-weight: 600; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; "
+            f"border-color: {COLORS['accent']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }} "
+            "QPushButton::menu-indicator { image: none; width: 0px; height: 0px; }"
+        )
         more_menu = QMenu(btn_more)
         act_lbl = QAction("Etiquetas", more_menu)
         act_lbl.triggered.connect(lambda _chk=False, p=fpath, pr=prof: self._on_edit_label(p, pr))
@@ -536,7 +550,7 @@ class ProfilesView(QWidget):
                 lbl_color = COLORS["text_primary"]
             else:
                 lbl_text = "(pendiente de calibrar)"
-                lbl_color = COLORS["warning"]
+                lbl_color = COLORS["warning_text"]
             if first_preview is None:
                 first_preview = (btn.name, lbl_text if has_samples else "")
 
@@ -568,18 +582,21 @@ class ProfilesView(QWidget):
             table.addWidget(lbl_gest, row_idx, 1, alignment=Qt.AlignVCenter | Qt.AlignLeft)
 
             rb = QPushButton("Recalibrar", table_host)
-            rb.setEnabled(compat)
+            rb.setProperty("variant", "ghost")
+            rb.setEnabled(True)
             rb.setCursor(Qt.PointingHandCursor)
             rb.setMinimumHeight(38)
             rb.setToolTip(f"Recalibrar únicamente «{btn.name}» (8 muestras × 2 s)")
             rb.setStyleSheet(
                 f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
-                f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
+                f"color: {COLORS['text_primary']}; border: 2px solid {COLORS['border']}; "
                 "border-radius: 9px; padding: 6px 14px; font-size: 13px; font-weight: 600; "
                 "min-height: 38px; } "
-                f"QPushButton:hover {{ border-color: {COLORS['accent']}; color: {COLORS['accent']}; }} "
+                f"QPushButton:hover {{ background-color: {COLORS['btn_hover_bg']}; "
+                f"border-color: {COLORS['accent']}; color: {COLORS['accent']}; }} "
                 f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }} "
-                "QPushButton:disabled { background-color: #1E222D; border: 1px solid #2A2F3A; color: #6B7280; }"
+                f"QPushButton:disabled {{ background-color: {COLORS['disabled_bg']}; "
+                f"border: 1px solid {COLORS['disabled_border']}; color: {COLORS['disabled_text']}; }}"
             )
             rb.clicked.connect(
                 lambda _chk, p=fpath, pr=prof, bn=btn.name: self._on_recal_one(p, pr, bn)

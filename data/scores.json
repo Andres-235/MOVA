@@ -22,16 +22,17 @@
       },
       "sokoban": {
         "best_score": 900,
-        "sessions_gestos": 5,
+        "sessions_gestos": 7,
         "sessions_sin_gestos": 3,
-        "duration_s": 18.73,
+        "duration_s": 188.23,
         "gesture_counts": {
-          "Girar cabeza derecha": 6,
+          "Girar cabeza derecha": 7,
           "Girar cabeza izquierda": 6,
           "Subir cejas": 3,
-          "Bajar mirada": 1
+          "Bajar mirada": 1,
+          "guiñar ojo derecho": 11
         },
-        "played_at": "2026-11-27T06:32:38.013967-05:00"
+        "played_at": "2026-11-30T00:47:05.382051-05:00"
       },
       "pong": {
         "best_score": 50,
@@ -104,11 +105,11 @@
   },
   "last_played": {
     "default": {
-      "game_id": "snake",
-      "title": "La culebrita (Snake)",
+      "game_id": "sokoban",
+      "title": "Sokoban",
       "console_id": "prototipo",
-      "profile_name": "config5",
-      "timestamp": "2026-11-29T23:28:57.880704-05:00"
+      "profile_name": "Configuración General C",
+      "timestamp": "2026-11-30T00:47:05.605748-05:00"
     }
   },
   "history": [
@@ -176,6 +177,29 @@
       },
       "played_at": "2026-11-29T23:28:57.783223-05:00",
       "duration_s": 90.35
+    },
+    {
+      "profile_name": "default",
+      "game_key": "sokoban",
+      "score": 100,
+      "mode": "gestos",
+      "gesture_counts": {
+        "guiñar ojo derecho": 6,
+        "Girar cabeza derecha": 1
+      },
+      "played_at": "2026-11-30T00:23:44.519075-05:00",
+      "duration_s": 71.79
+    },
+    {
+      "profile_name": "default",
+      "game_key": "sokoban",
+      "score": 0,
+      "mode": "gestos",
+      "gesture_counts": {
+        "guiñar ojo derecho": 5
+      },
+      "played_at": "2026-11-30T00:47:05.382051-05:00",
+      "duration_s": 97.71
     }
   ]
 }
