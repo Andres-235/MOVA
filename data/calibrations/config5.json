@@ -3,7 +3,7 @@
   "name": "config5",
   "console": "prototipo",
   "is_general": false,
-  "sensitivity": 0.55,
+  "sensitivity": 0.57,
   "deadzone_radius": 0.55,
   "debounce_frames": 3,
   "hold_confirm_ms": 600,

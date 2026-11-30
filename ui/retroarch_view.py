@@ -114,6 +114,7 @@ class RetroArchView(QWidget):
         self._compatible_profiles: list[tuple[Path, CalibrationProfile, str]] = []
         self._no_gestures_mode: bool = False
         self._session_running: bool = False
+        self._session_has_focus: bool = False
         self._avatar_preview_btn: str = ""
         self._avatar_pill_buttons: dict[str, QPushButton] = {}
         self._avatar_guide_expanded: bool = False
@@ -162,6 +163,7 @@ class RetroArchView(QWidget):
         # 1. Barra compacta superior de cambio rápido de consola
         self.console_bar = ConsoleQuickBar(active_console=self._selected_console, parent=container)
         self.console_bar.console_selected.connect(self._on_console_pill_clicked)
+        self._style_console_bar()
         cv.addWidget(self.console_bar)
 
         # Cabecera estilo unificado
@@ -308,6 +310,7 @@ class RetroArchView(QWidget):
             console_id=self._selected_console, parent=container
         )
         self._sanitize_controller_diagram_labels(refresh_raw=True)
+        self._style_controller_diagram()
         left_col.addWidget(self.controller_diagram)
         left_col.addStretch(1)
         split.addLayout(left_col, stretch=2)
@@ -352,7 +355,7 @@ class RetroArchView(QWidget):
 
         self.lbl_rom_meta = QLabel("")
         self.lbl_rom_meta.setWordWrap(True)
-        self.lbl_rom_meta.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
+        self.lbl_rom_meta.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
         lv.addWidget(self.lbl_rom_meta)
 
         # Controles de gestos (se deshabilitan al marcar «Jugar sin gestos»)
@@ -363,7 +366,7 @@ class RetroArchView(QWidget):
 
         lbl_prof = QLabel("Configuración")
         self._lbl_prof_label = lbl_prof
-        lbl_prof.setStyleSheet(f"font-weight: 600; color: {COLORS['text_muted']}; font-size: 12.5px;")
+        lbl_prof.setStyleSheet(f"font-weight: 600; color: {COLORS['text_secondary']}; font-size: 12.5px;")
         gp_v.addWidget(lbl_prof)
 
         self.combo_profile = QComboBox()
@@ -376,7 +379,7 @@ class RetroArchView(QWidget):
         sens_row.setSpacing(8)
         lbl_s = QLabel("Sensibilidad")
         self._lbl_sens_label = lbl_s
-        lbl_s.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
+        lbl_s.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
         sens_row.addWidget(lbl_s)
 
         self.slider_sens = QSlider(Qt.Horizontal)
@@ -411,7 +414,7 @@ class RetroArchView(QWidget):
         )
         self.lbl_no_gestures_inline.setWordWrap(True)
         self.lbl_no_gestures_inline.setStyleSheet(
-            f"color: {COLORS['success']}; font-weight: 600; font-size: 12.5px;"
+            f"color: {COLORS['success_text']}; font-weight: 600; font-size: 12.5px;"
         )
         self.lbl_no_gestures_inline.hide()
         lv.addWidget(self.lbl_no_gestures_inline)
@@ -533,8 +536,143 @@ class RetroArchView(QWidget):
         style_scroll_area(scroll, content)
         outer.addWidget(scroll)
 
+    @staticmethod
+    def _infer_console_id_from_pill(btn: QPushButton) -> Optional[str]:
+        cached = btn.property("_mova_console_id")
+        if isinstance(cached, str) and cached in CONSOLE_DISPLAY_TITLES:
+            return cached
+        blob = f"{btn.objectName()} {btn.text()} {btn.toolTip()}".lower()
+        if "atari" in blob:
+            cid = "atari2600"
+        elif "super nintendo" in blob or "snes" in blob:
+            cid = "snes"
+        elif "genesis" in blob or "sega" in blob or "mega drive" in blob:
+            cid = "genesis"
+        elif "prototipo" in blob or "cuadrado" in blob or "minijuego" in blob:
+            cid = "prototipo"
+        elif "nes" in blob:
+            cid = "nes"
+        else:
+            return None
+        btn.setProperty("_mova_console_id", cid)
+        return cid
+
+    def _style_console_bar(self) -> None:
+        obj_name = self.console_bar.objectName() or "movaConsoleQuickBar"
+        self.console_bar.setObjectName(obj_name)
+        self.console_bar.setStyleSheet(
+            f"QFrame#{obj_name}, QWidget#{obj_name} {{ "
+            f"background-color: {COLORS['bg_surface']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 14px; }}"
+        )
+        for frame in self.console_bar.findChildren(QFrame):
+            if isinstance(frame, QLabel):
+                continue
+            frame.setStyleSheet("background: transparent; border: none;")
+        for lbl in self.console_bar.findChildren(QLabel):
+            lbl.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; background: transparent; border: none;"
+            )
+        active_css = (
+            f"QPushButton {{ background-color: {COLORS['accent']}; "
+            f"color: {COLORS['text_on_accent']}; border: 1px solid {COLORS['accent']}; "
+            "border-radius: 10px; padding: 6px 14px; font-size: 13px; font-weight: 700; min-height: 22px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
+            f"border-color: {COLORS['accent_hover']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
+        )
+        idle_css = (
+            f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
+            f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; "
+            "border-radius: 10px; padding: 6px 14px; font-size: 13px; font-weight: 600; min-height: 22px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
+            f"border-color: {COLORS['accent']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        for btn in self.console_bar.findChildren(QPushButton):
+            cid = self._infer_console_id_from_pill(btn)
+            is_active = (cid == self._selected_console) if cid is not None else btn.isChecked()
+            btn.setStyleSheet(active_css if is_active else idle_css)
+
+    def _style_controller_diagram(self) -> None:
+        obj_name = self.controller_diagram.objectName() or "controllerDiagramHost"
+        self.controller_diagram.setObjectName(obj_name)
+        self.controller_diagram.setStyleSheet(
+            f"QFrame#{obj_name}, QWidget#{obj_name} {{ "
+            f"background-color: {COLORS['bg_surface']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 14px; }}"
+        )
+        box_frame_css = (
+            f"QFrame[ctrlBox='true'] {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
+        )
+        box_btn_css = (
+            f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
+            f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; "
+            "border-radius: 10px; padding: 6px 10px; font-weight: 600; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
+            f"border-color: {COLORS['accent']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        for w in self.controller_diagram.findChildren(QWidget):
+            if type(w) is QWidget and w.styleSheet():
+                low = w.styleSheet().lower()
+                if "#" in low or "rgb" in low:
+                    w.setStyleSheet("background: transparent; border: none;")
+        for frame in self.controller_diagram.findChildren(QFrame):
+            if isinstance(frame, QLabel):
+                continue
+            if frame.frameShape() in (QFrame.HLine, QFrame.VLine) or frame.maximumHeight() <= 3:
+                frame.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
+                continue
+            frame.setProperty("ctrlBox", True)
+            frame.setStyleSheet(box_frame_css)
+        for btn in self.controller_diagram.findChildren(QPushButton):
+            btn.setStyleSheet(box_btn_css)
+        for lbl in self.controller_diagram.findChildren(QLabel):
+            txt_low = lbl.text().strip().lower()
+            diag_role = lbl.property("_mova_diag_role")
+            if "distribución del control" in txt_low or diag_role == "title":
+                diag_role = "title"
+            elif diag_role is None:
+                prop_role = str(lbl.property("role") or "").lower()
+                css_low = lbl.styleSheet().lower()
+                if prop_role in ("section", "title", "hero"):
+                    diag_role = "title"
+                elif prop_role in ("muted", "subtitle"):
+                    diag_role = "muted"
+                elif any(k in css_low for k in ("font-weight: 700", "font-weight: 800", "font-weight: bold")):
+                    diag_role = "bold"
+                elif lbl.parentWidget() is self.controller_diagram:
+                    diag_role = "muted"
+                else:
+                    diag_role = "body"
+            lbl.setProperty("_mova_diag_role", diag_role)
+            if diag_role == "title":
+                lbl.setStyleSheet(
+                    f"color: {COLORS['text_primary']}; font-size: 15px; font-weight: 700; "
+                    "background: transparent; border: none;"
+                )
+            elif diag_role == "bold":
+                lbl.setStyleSheet(
+                    f"color: {COLORS['text_primary']}; font-size: 13px; font-weight: 700; "
+                    "background: transparent; border: none;"
+                )
+            elif diag_role == "muted":
+                lbl.setStyleSheet(
+                    f"color: {COLORS['text_secondary']}; font-size: 12px; font-weight: 500; "
+                    "background: transparent; border: none;"
+                )
+            else:
+                lbl.setStyleSheet(
+                    f"color: {COLORS['text_primary']}; font-size: 12.5px; font-weight: 600; "
+                    "background: transparent; border: none;"
+                )
+
     def apply_theme(self) -> None:
         style_scroll_area(self._scroll, self._content)
+        self._style_console_bar()
+        self._style_controller_diagram()
         self.general_banner.setStyleSheet(
             f"QFrame {{ background-color: {COLORS['accent_soft']}; "
             f"border: 1px solid {COLORS['accent']}; border-radius: 12px; }}"
@@ -550,11 +688,21 @@ class RetroArchView(QWidget):
                 f"QFrame {{ background-color: {COLORS['accent_soft']}; "
                 f"border: 1.5px solid {COLORS['accent']}; border-radius: 12px; }}"
             )
-        self.lbl_rom_meta.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
+        elif self._session_has_focus:
+            self.session_banner.setStyleSheet(
+                f"QFrame {{ background-color: {COLORS['success_bg']}; "
+                f"border: 1.5px solid {COLORS['success']}; border-radius: 12px; }}"
+            )
+        else:
+            self.session_banner.setStyleSheet(
+                f"QFrame {{ background-color: {COLORS['warning_bg']}; "
+                f"border: 1.5px solid {COLORS['warning']}; border-radius: 12px; }}"
+            )
+        self.lbl_rom_meta.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
         self._lbl_prof_label.setStyleSheet(
-            f"font-weight: 600; color: {COLORS['text_muted']}; font-size: 12.5px;"
+            f"font-weight: 600; color: {COLORS['text_secondary']}; font-size: 12.5px;"
         )
-        self._lbl_sens_label.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
+        self._lbl_sens_label.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
         self.lbl_sens_val.setStyleSheet(
             f"color: {COLORS['accent']}; font-weight: 700; font-size: 12px;"
         )
@@ -562,7 +710,7 @@ class RetroArchView(QWidget):
             f"QCheckBox {{ color: {COLORS['text_primary']}; font-weight: 600; padding: 4px 0; }}"
         )
         self.lbl_no_gestures_inline.setStyleSheet(
-            f"color: {COLORS['success']}; font-weight: 600; font-size: 12.5px;"
+            f"color: {COLORS['success_text']}; font-weight: 600; font-size: 12.5px;"
         )
         self.avatar_guide_card.setStyleSheet(
             f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
@@ -694,6 +842,7 @@ class RetroArchView(QWidget):
 
     def set_console_general_status(self, status_map: Mapping[str, bool]) -> None:
         self.console_bar.set_general_status(status_map)
+        self._style_console_bar()
         self._refresh_general_banner()
 
     def _refresh_general_banner(self) -> None:
@@ -800,6 +949,7 @@ class RetroArchView(QWidget):
             }
             self.controller_diagram.set_console(self._selected_console, gesture_labels=labels_map)
             self._sanitize_controller_diagram_labels(refresh_raw=True)
+            self._style_controller_diagram()
             target = self._avatar_preview_btn
             if not target or target not in prof.buttons:
                 target = next(
@@ -831,6 +981,7 @@ class RetroArchView(QWidget):
             return
         self._selected_console = cid
         self.console_bar.set_active_console(cid)
+        self._style_console_bar()
 
         spec = CONSOLE_EMULATOR_SPECS[cid]
         title = CONSOLE_DISPLAY_TITLES.get(cid, spec.display_name)
@@ -857,6 +1008,7 @@ class RetroArchView(QWidget):
         )
         self.controller_diagram.set_console(cid, gesture_labels=labels_map)
         self._sanitize_controller_diagram_labels(refresh_raw=True)
+        self._style_controller_diagram()
 
         core_st = self._status.cores.get(cid)
         if core_st is not None and core_st.installed and core_st.core_path is not None:
@@ -899,6 +1051,7 @@ class RetroArchView(QWidget):
         self, running: bool, has_focus: bool = False, title: str = ""
     ) -> None:
         self._session_running = running
+        self._session_has_focus = bool(has_focus)
         if not running:
             self.session_banner.hide()
         else:

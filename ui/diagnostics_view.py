@@ -26,19 +26,40 @@ from database.connection import DatabaseStatus
 from input.manager import ActionState
 from recognition.quality import ImageQualityResult, make_quality_config
 from recognition.storage import CalibrationProfile
-from ui.theme.layout import COLORS, CONSOLE_DISPLAY_TITLES, bgr_frame_to_qpixmap, tag_stylesheet
-
-_BAR_STYLE_IDLE = (
-    f"QProgressBar {{ background-color: {COLORS['bg_elevated']}; border: none; "
-    "border-radius: 5px; text-align: center; color: #eef0f5; font-weight: 700; min-height: 16px; } "
-    f"QProgressBar::chunk {{ background-color: {COLORS['accent']}; border-radius: 5px; }}"
+from ui.theme.layout import (
+    COLORS,
+    CONSOLE_DISPLAY_TITLES,
+    bgr_frame_to_qpixmap,
+    style_scroll_area,
+    tag_stylesheet,
 )
 
-_BAR_STYLE_ACTIVE = (
-    f"QProgressBar {{ background-color: rgba(48, 209, 88, 0.16); border: 1px solid {COLORS['success']}; "
-    "border-radius: 5px; text-align: center; color: #ffffff; font-weight: 800; min-height: 16px; } "
-    f"QProgressBar::chunk {{ background-color: {COLORS['success']}; border-radius: 5px; }}"
-)
+
+def _bar_style_idle() -> str:
+    return (
+        f"QProgressBar {{ background-color: {COLORS['bg_elevated']}; "
+        f"border: 1px solid {COLORS['border']}; border-radius: 5px; text-align: center; "
+        f"color: {COLORS['text_primary']}; font-weight: 700; min-height: 16px; }} "
+        f"QProgressBar::chunk {{ background-color: {COLORS['accent']}; border-radius: 4px; }}"
+    )
+
+
+def _bar_style_active() -> str:
+    return (
+        f"QProgressBar {{ background-color: {COLORS['success_bg']}; "
+        f"border: 1px solid {COLORS['success']}; border-radius: 5px; text-align: center; "
+        f"color: {COLORS['text_primary']}; font-weight: 800; min-height: 16px; }} "
+        f"QProgressBar::chunk {{ background-color: {COLORS['success']}; border-radius: 4px; }}"
+    )
+
+
+def _quality_bar_style() -> str:
+    return (
+        f"QProgressBar {{ background-color: {COLORS['bg_elevated']}; "
+        f"border: 1px solid {COLORS['border']}; border-radius: 4px; "
+        "max-height: 8px; min-height: 8px; } "
+        f"QProgressBar::chunk {{ background-color: {COLORS['accent']}; border-radius: 3px; }}"
+    )
 
 
 class DiagnosticsView(QWidget):
@@ -57,7 +78,18 @@ class DiagnosticsView(QWidget):
         self._active_profile: Optional[CalibrationProfile] = None
         self._threshold: float = 0.55
         self._bar_rows: dict[str, tuple[QProgressBar, QLabel, QFrame, QLabel]] = {}
+        self._bar_title_labels: dict[str, QLabel] = {}
         self._bar_active_flags: dict[str, bool] = {}
+        self._stat_rows: list[tuple[QFrame, QLabel, QLabel, QLabel]] = []
+        self._dot_tokens: dict[QLabel, str] = {}
+        self._qrows: list[tuple[QLabel, QLabel, QProgressBar]] = []
+        self._db_cards: list[tuple[QFrame, QLabel, QLabel, QLabel, QLabel]] = []
+        self._check_rows: list[tuple[QFrame, QLabel, str, QLabel, Optional[QLabel]]] = []
+        self._summary_state: Optional[bool] = None
+        self._live_face_state: str = "idle"
+        self._db_tag_kind: str = "ac"
+        self._pg_tag_kind: str = "no"
+        self._sq_tag_kind: str = "ok"
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -66,7 +98,9 @@ class DiagnosticsView(QWidget):
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        self._scroll = scroll
         content = QWidget(scroll)
+        self._content = content
         root = QVBoxLayout(content)
         root.setContentsMargins(32, 24, 32, 32)
         root.setSpacing(16)
@@ -129,15 +163,15 @@ class DiagnosticsView(QWidget):
         self.lbl_live_camera.setFixedSize(380, 260)
         self.lbl_live_camera.setWordWrap(True)
         self.lbl_live_camera.setStyleSheet(
-            f"background-color: {COLORS['bg_root']}; border: 1px solid {COLORS['border']}; "
-            f"border-radius: 14px; color: {COLORS['text_muted']}; font-size: 12.5px;"
+            f"background-color: {COLORS['bg_elevated']}; border: 1px solid {COLORS['border']}; "
+            f"border-radius: 14px; color: {COLORS['text_secondary']}; font-size: 12.5px;"
         )
         cv.addWidget(self.lbl_live_camera, alignment=Qt.AlignCenter)
 
         self.lbl_live_face_status = QLabel("Estado: probador detenido")
         self.lbl_live_face_status.setAlignment(Qt.AlignCenter)
         self.lbl_live_face_status.setStyleSheet(
-            f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 600;"
+            f"color: {COLORS['text_secondary']}; font-size: 12px; font-weight: 600;"
         )
         cv.addWidget(self.lbl_live_face_status)
 
@@ -152,14 +186,16 @@ class DiagnosticsView(QWidget):
         self.bar_brightness = QProgressBar()
         self.bar_brightness.setRange(0, 255)
         self.bar_brightness.setTextVisible(False)
-        self.bar_brightness.setFixedHeight(7)
+        self.bar_brightness.setFixedHeight(8)
+        self.bar_brightness.setStyleSheet(_quality_bar_style())
         cv.addLayout(self._make_qrow("Brillo (35–235 portátil)", self.lbl_bright_bar_val, self.bar_brightness))
 
         self.lbl_sharp_bar_val = QLabel("--")
         self.bar_sharpness = QProgressBar()
         self.bar_sharpness.setRange(0, 100)
         self.bar_sharpness.setTextVisible(False)
-        self.bar_sharpness.setFixedHeight(7)
+        self.bar_sharpness.setFixedHeight(8)
+        self.bar_sharpness.setStyleSheet(_quality_bar_style())
         cv.addLayout(self._make_qrow("Nitidez (≥ 5,0 portátil)", self.lbl_sharp_bar_val, self.bar_sharpness))
 
         self.chk_laptop_mode = QCheckBox("Modo portátil (webcam integrada, nitidez mín. 5,0)")
@@ -213,8 +249,9 @@ class DiagnosticsView(QWidget):
         self.lbl_sum_telem, self.dot_telem = self._add_stat_row(dv, "Telemetría externa", "Desactivada")
 
         lbl_hw = QLabel("Comprobación de entorno local")
+        self._lbl_hw = lbl_hw
         lbl_hw.setStyleSheet(
-            f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 700; padding-top: 6px;"
+            f"color: {COLORS['text_secondary']}; font-size: 12px; font-weight: 700; padding-top: 6px;"
         )
         dv.addWidget(lbl_hw)
 
@@ -260,7 +297,10 @@ class DiagnosticsView(QWidget):
         sens_row = QHBoxLayout()
         sens_row.setSpacing(10)
         lbl_sens_title = QLabel("Sensibilidad (umbral de disparo):")
-        lbl_sens_title.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12.5px; font-weight: 600;")
+        self._lbl_sens_title = lbl_sens_title
+        lbl_sens_title.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 600;"
+        )
         sens_row.addWidget(lbl_sens_title)
 
         self.slider_tester_sens = QSlider(Qt.Horizontal)
@@ -296,11 +336,170 @@ class DiagnosticsView(QWidget):
 
         self._refresh_threshold_label()
         scroll.setWidget(content)
+        style_scroll_area(scroll, content)
         outer.addWidget(scroll)
 
     # ------------------------------------------------------------------
-    # Helpers de construcción visual
+    # Tema dinámico y helpers de construcción visual
     # ------------------------------------------------------------------
+
+    def _apply_summary_style(self) -> None:
+        if self._summary_state is True:
+            self.lbl_summary.setStyleSheet(
+                f"background-color: {COLORS['success_bg']}; "
+                f"border: 1px solid {COLORS['success']}; border-radius: 12px; "
+                f"padding: 12px 16px; color: {COLORS['success_text']}; font-weight: 700;"
+            )
+        elif self._summary_state is False:
+            self.lbl_summary.setStyleSheet(
+                f"background-color: {COLORS['warning_bg']}; "
+                f"border: 1px solid {COLORS['warning']}; border-radius: 12px; "
+                f"padding: 12px 16px; color: {COLORS['warning_text']}; font-weight: 700;"
+            )
+        else:
+            self.lbl_summary.setStyleSheet(
+                f"background-color: {COLORS['bg_surface']}; border: 1px solid {COLORS['border']}; "
+                f"border-radius: 12px; padding: 12px 16px; color: {COLORS['text_primary']}; "
+                "font-weight: 600; font-size: 13px;"
+            )
+
+    def _apply_live_face_status_style(self) -> None:
+        if self._live_face_state == "waiting":
+            self.lbl_live_face_status.setStyleSheet(
+                f"color: {COLORS['accent']}; font-size: 12px; font-weight: 700;"
+            )
+        elif self._live_face_state == "ok":
+            self.lbl_live_face_status.setStyleSheet(
+                f"color: {COLORS['success_text']}; font-size: 12px; font-weight: 700;"
+            )
+        elif self._live_face_state == "danger":
+            self.lbl_live_face_status.setStyleSheet(
+                f"color: {COLORS['danger_text']}; font-size: 12px; font-weight: 700;"
+            )
+        else:
+            self.lbl_live_face_status.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; font-size: 12px; font-weight: 600;"
+            )
+
+    def apply_theme(self) -> None:
+        style_scroll_area(self._scroll, self._content)
+        self.lbl_db_status.setStyleSheet(tag_stylesheet(self._db_tag_kind))
+        self.lbl_cam_mode_badge.setStyleSheet(tag_stylesheet("ac"))
+        self.lbl_tester_profile.setStyleSheet(tag_stylesheet("mu"))
+        self._apply_summary_style()
+        self.lbl_live_camera.setStyleSheet(
+            f"background-color: {COLORS['bg_elevated']}; border: 1px solid {COLORS['border']}; "
+            f"border-radius: 14px; color: {COLORS['text_secondary']}; font-size: 12.5px;"
+        )
+        self._apply_live_face_status_style()
+        self.lbl_quality_info.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 12px;"
+        )
+        self._lbl_hw.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 12px; font-weight: 700; padding-top: 6px;"
+        )
+        self._lbl_sens_title.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 600;"
+        )
+        self.lbl_tester_sens_val.setStyleSheet(
+            f"color: {COLORS['accent']}; font-size: 13px; font-weight: 700;"
+        )
+
+        for row, dot, lbl_k, lbl_v in self._stat_rows:
+            row.setStyleSheet(
+                f"QFrame {{ background: transparent; border: none; border-bottom: 1px solid {COLORS['border']}; }}"
+            )
+            token = self._dot_tokens.get(dot, "success")
+            dot.setStyleSheet(f"color: {COLORS[token]}; font-size: 9px; border: none; background: transparent;")
+            lbl_k.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; font-size: 13px; border: none; background: transparent;"
+            )
+            lbl_v.setStyleSheet(
+                f"color: {COLORS['text_primary']}; font-size: 13.5px; font-weight: 600; "
+                "border: none; background: transparent;"
+            )
+
+        qbar_css = _quality_bar_style()
+        for lbl_t, val_label, bar in self._qrows:
+            lbl_t.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; font-size: 12px; background: transparent;"
+            )
+            val_label.setStyleSheet(
+                f"color: {COLORS['text_primary']}; font-size: 12px; font-weight: 700; background: transparent;"
+            )
+            bar.setStyleSheet(qbar_css)
+
+        tag_kinds = (self._pg_tag_kind, self._sq_tag_kind)
+        for idx, (card, ic, lbl_t, lbl_s, tag) in enumerate(self._db_cards):
+            card.setStyleSheet(
+                f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+                f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+            )
+            ic.setStyleSheet(
+                f"background-color: {COLORS['bg_surface']}; border: 1px solid {COLORS['border']}; "
+                "border-radius: 10px; font-size: 16px;"
+            )
+            lbl_t.setStyleSheet(
+                f"color: {COLORS['text_primary']}; font-size: 13.5px; font-weight: 700; "
+                "border: none; background: transparent;"
+            )
+            lbl_s.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; font-size: 12px; border: none; background: transparent;"
+            )
+            tkind = tag_kinds[idx] if idx < len(tag_kinds) else "mu"
+            tag.setStyleSheet(tag_stylesheet(tkind))
+
+        for row, badge, kind, lbl_t, lbl_d in self._check_rows:
+            row.setStyleSheet(
+                f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+                f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
+            )
+            badge.setStyleSheet(tag_stylesheet(kind))
+            lbl_t.setStyleSheet(
+                f"font-weight: 600; font-size: 12.5px; color: {COLORS['text_primary']}; "
+                "border: none; background: transparent;"
+            )
+            if lbl_d is not None:
+                lbl_d.setStyleSheet(
+                    f"color: {COLORS['text_secondary']}; font-size: 11.5px; "
+                    "border: none; background: transparent;"
+                )
+
+        idle_css = _bar_style_idle()
+        active_css = _bar_style_active()
+        for btn_name, (bar, lbl_state, gbox, lbl_pct) in self._bar_rows.items():
+            triggered = bool(self._bar_active_flags.get(btn_name, False))
+            obj = gbox.objectName()
+            lbl_btn = self._bar_title_labels.get(btn_name)
+            if lbl_btn is not None:
+                lbl_btn.setStyleSheet(
+                    f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; "
+                    "border: none; background: transparent;"
+                )
+            lbl_pct.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; font-size: 12px; font-weight: 600; "
+                "border: none; background: transparent;"
+            )
+            if triggered:
+                bar.setStyleSheet(active_css)
+                gbox.setStyleSheet(
+                    f"QFrame#{obj} {{ background-color: {COLORS['success_bg']}; "
+                    f"border: 1px solid {COLORS['success']}; border-radius: 12px; }}"
+                )
+                lbl_state.setStyleSheet(
+                    f"color: {COLORS['success_text']}; font-size: 11.5px; font-weight: 700; "
+                    "border: none; background: transparent;"
+                )
+            else:
+                bar.setStyleSheet(idle_css)
+                gbox.setStyleSheet(
+                    f"QFrame#{obj} {{ background-color: {COLORS['bg_elevated']}; "
+                    f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+                )
+                lbl_state.setStyleSheet(
+                    f"color: {COLORS['text_secondary']}; font-size: 11.5px; "
+                    "border: none; background: transparent;"
+                )
 
     def _add_stat_row(
         self, parent_layout: QVBoxLayout, label: str, value: str
@@ -314,19 +513,24 @@ class DiagnosticsView(QWidget):
         rh.setSpacing(9)
 
         dot = QLabel("●")
-        dot.setStyleSheet(f"color: {COLORS['success']}; font-size: 9px; border: none;")
+        dot.setStyleSheet(f"color: {COLORS['success']}; font-size: 9px; border: none; background: transparent;")
         rh.addWidget(dot)
 
         lbl_k = QLabel(label)
-        lbl_k.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px; border: none;")
+        lbl_k.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13px; border: none; background: transparent;"
+        )
         rh.addWidget(lbl_k, stretch=1)
 
         lbl_v = QLabel(value)
         lbl_v.setStyleSheet(
-            f"color: {COLORS['text_primary']}; font-size: 13.5px; font-weight: 600; border: none;"
+            f"color: {COLORS['text_primary']}; font-size: 13.5px; font-weight: 600; "
+            "border: none; background: transparent;"
         )
         rh.addWidget(lbl_v)
         parent_layout.addWidget(row)
+        self._stat_rows.append((row, dot, lbl_k, lbl_v))
+        self._dot_tokens[dot] = "success"
         return lbl_v, dot
 
     def _make_qrow(
@@ -336,13 +540,18 @@ class DiagnosticsView(QWidget):
         v.setSpacing(4)
         top = QHBoxLayout()
         lbl_t = QLabel(title)
-        lbl_t.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
+        lbl_t.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 12px; background: transparent;"
+        )
         top.addWidget(lbl_t)
         top.addStretch()
-        val_label.setStyleSheet(f"color: {COLORS['text_primary']}; font-size: 12px; font-weight: 700;")
+        val_label.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 12px; font-weight: 700; background: transparent;"
+        )
         top.addWidget(val_label)
         v.addLayout(top)
         v.addWidget(bar)
+        self._qrows.append((lbl_t, val_label, bar))
         return v
 
     def _make_db_card(
@@ -350,7 +559,8 @@ class DiagnosticsView(QWidget):
     ) -> tuple[QFrame, QLabel, QLabel]:
         card = QFrame(self._db_panel)
         card.setStyleSheet(
-            f"QFrame {{ background-color: {COLORS['bg_elevated']}; border: none; border-radius: 12px; }}"
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
         )
         h = QHBoxLayout(card)
         h.setContentsMargins(14, 12, 14, 12)
@@ -369,18 +579,22 @@ class DiagnosticsView(QWidget):
         col.setSpacing(2)
         lbl_t = QLabel(title)
         lbl_t.setStyleSheet(
-            f"color: {COLORS['text_primary']}; font-size: 13.5px; font-weight: 700; border: none;"
+            f"color: {COLORS['text_primary']}; font-size: 13.5px; font-weight: 700; "
+            "border: none; background: transparent;"
         )
         col.addWidget(lbl_t)
         lbl_s = QLabel(subtitle)
         lbl_s.setWordWrap(True)
-        lbl_s.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px; border: none;")
+        lbl_s.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 12px; border: none; background: transparent;"
+        )
         col.addWidget(lbl_s)
         h.addLayout(col, stretch=1)
 
         tag = QLabel(tag_text)
         tag.setStyleSheet(tag_stylesheet(tag_kind))
         h.addWidget(tag)
+        self._db_cards.append((card, ic, lbl_t, lbl_s, tag))
         return card, lbl_s, tag
 
     # ------------------------------------------------------------------
@@ -404,18 +618,16 @@ class DiagnosticsView(QWidget):
             self.btn_toggle_tester.setText("Detener probador")
             self.btn_toggle_tester.setProperty("variant", "dangerSolid")
             self.lbl_live_face_status.setText("Estado: esperando señal de cámara...")
-            self.lbl_live_face_status.setStyleSheet(
-                f"color: {COLORS['accent']}; font-size: 12px; font-weight: 700;"
-            )
+            self._live_face_state = "waiting"
+            self._apply_live_face_status_style()
         else:
             self.btn_toggle_tester.setText("Iniciar probador en vivo")
             self.btn_toggle_tester.setProperty("variant", "primary")
             self.lbl_live_camera.clear()
             self.lbl_live_camera.setText("Pulsa «Iniciar probador en vivo» para ver la cámara real")
             self.lbl_live_face_status.setText("Estado: probador detenido")
-            self.lbl_live_face_status.setStyleSheet(
-                f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 600;"
-            )
+            self._live_face_state = "idle"
+            self._apply_live_face_status_style()
             self.update_live_scores(None)
         self.btn_toggle_tester.style().unpolish(self.btn_toggle_tester)
         self.btn_toggle_tester.style().polish(self.btn_toggle_tester)
@@ -457,6 +669,7 @@ class DiagnosticsView(QWidget):
                 w.hide()
                 w.deleteLater()
         self._bar_rows.clear()
+        self._bar_title_labels.clear()
         self._bar_active_flags.clear()
 
         if profile is None or not profile.buttons:
@@ -481,6 +694,7 @@ class DiagnosticsView(QWidget):
             if bname not in ordered_buttons:
                 ordered_buttons.append(bname)
 
+        idle_css = _bar_style_idle()
         for idx, btn_name in enumerate(ordered_buttons):
             entry = profile.buttons.get(btn_name, {})
             gesture_label = str(entry.get("label", "")).strip()
@@ -489,7 +703,7 @@ class DiagnosticsView(QWidget):
             gbox.setObjectName(f"gbox_{idx}")
             gbox.setStyleSheet(
                 f"QFrame#gbox_{idx} {{ background-color: {COLORS['bg_elevated']}; "
-                "border: 1px solid transparent; border-radius: 12px; }"
+                f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
             )
             gv = QVBoxLayout(gbox)
             gv.setContentsMargins(14, 12, 14, 12)
@@ -498,12 +712,16 @@ class DiagnosticsView(QWidget):
             top = QHBoxLayout()
             lbl_btn = QLabel(btn_name)
             lbl_btn.setStyleSheet(
-                f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; border: none;"
+                f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; "
+                "border: none; background: transparent;"
             )
             top.addWidget(lbl_btn)
             top.addStretch()
             lbl_pct = QLabel("0%")
-            lbl_pct.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 600; border: none;")
+            lbl_pct.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; font-size: 12px; font-weight: 600; "
+                "border: none; background: transparent;"
+            )
             top.addWidget(lbl_pct)
             gv.addLayout(top)
 
@@ -511,15 +729,18 @@ class DiagnosticsView(QWidget):
             bar.setRange(0, 100)
             bar.setValue(0)
             bar.setFormat("0%")
-            bar.setStyleSheet(_BAR_STYLE_IDLE)
+            bar.setStyleSheet(idle_css)
             gv.addWidget(bar)
 
             lbl_state = QLabel(f"Esperando gesto ({gesture_label})" if gesture_label else "Esperando gesto…")
-            lbl_state.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 11.5px; border: none;")
+            lbl_state.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; font-size: 11.5px; border: none; background: transparent;"
+            )
             gv.addWidget(lbl_state)
 
             self._bars_grid.addWidget(gbox, idx // 3, idx % 3)
             self._bar_rows[btn_name] = (bar, lbl_state, gbox, lbl_pct)
+            self._bar_title_labels[btn_name] = lbl_btn
             self._bar_active_flags[btn_name] = False
 
     def update_live_frame(
@@ -543,22 +764,26 @@ class DiagnosticsView(QWidget):
 
         if fps > 0.0:
             self.lbl_stat_fps.setText(f"{fps:.1f} fps")
-            self.dot_fps.setStyleSheet(f"color: {COLORS['success']}; font-size: 9px; border: none;")
+            self._dot_tokens[self.dot_fps] = "success"
+            self.dot_fps.setStyleSheet(
+                f"color: {COLORS['success']}; font-size: 9px; border: none; background: transparent;"
+            )
         if latency_ms > 0.0:
             self.lbl_stat_lat.setText(f"{latency_ms:.0f} ms")
-            c = COLORS["success"] if latency_ms < 120 else COLORS["warning"]
-            self.dot_lat.setStyleSheet(f"color: {c}; font-size: 9px; border: none;")
+            tok = "success" if latency_ms < 120 else "warning"
+            self._dot_tokens[self.dot_lat] = tok
+            self.dot_lat.setStyleSheet(
+                f"color: {COLORS[tok]}; font-size: 9px; border: none; background: transparent;"
+            )
 
         if face_detected:
             self.lbl_live_face_status.setText("● Rostro detectado — evaluando gestos en vivo")
-            self.lbl_live_face_status.setStyleSheet(
-                f"color: {COLORS['success']}; font-size: 12px; font-weight: 700;"
-            )
+            self._live_face_state = "ok"
+            self._apply_live_face_status_style()
         else:
             self.lbl_live_face_status.setText("Sin rostro detectado frente a la cámara")
-            self.lbl_live_face_status.setStyleSheet(
-                f"color: {COLORS['danger']}; font-size: 12px; font-weight: 700;"
-            )
+            self._live_face_state = "danger"
+            self._apply_live_face_status_style()
 
     def update_live_scores(
         self,
@@ -569,6 +794,8 @@ class DiagnosticsView(QWidget):
         scores = state.scores if state is not None else {}
         active_set = set(state.active_buttons) if state is not None else set()
         face_ok = bool(state.face_detected) if state is not None else False
+        idle_css = _bar_style_idle()
+        active_css = _bar_style_active()
 
         for btn_name, (bar, lbl_state, gbox, lbl_pct) in self._bar_rows.items():
             raw_score = float(scores.get(btn_name, 0.0)) if face_ok else 0.0
@@ -581,24 +808,26 @@ class DiagnosticsView(QWidget):
             self._bar_active_flags[btn_name] = triggered
             obj = gbox.objectName()
             if triggered:
-                bar.setStyleSheet(_BAR_STYLE_ACTIVE)
+                bar.setStyleSheet(active_css)
                 gbox.setStyleSheet(
-                    f"QFrame#{obj} {{ background-color: rgba(48, 209, 88, 0.10); "
+                    f"QFrame#{obj} {{ background-color: {COLORS['success_bg']}; "
                     f"border: 1px solid {COLORS['success']}; border-radius: 12px; }}"
                 )
                 lbl_state.setText("✓ Reconocido")
                 lbl_state.setStyleSheet(
-                    f"color: {COLORS['success']}; font-size: 11.5px; font-weight: 700; border: none;"
+                    f"color: {COLORS['success_text']}; font-size: 11.5px; font-weight: 700; "
+                    "border: none; background: transparent;"
                 )
             else:
-                bar.setStyleSheet(_BAR_STYLE_IDLE)
+                bar.setStyleSheet(idle_css)
                 gbox.setStyleSheet(
                     f"QFrame#{obj} {{ background-color: {COLORS['bg_elevated']}; "
-                    "border: 1px solid transparent; border-radius: 12px; }"
+                    f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
                 )
                 lbl_state.setText("Esperando gesto…")
                 lbl_state.setStyleSheet(
-                    f"color: {COLORS['text_muted']}; font-size: 11.5px; border: none;"
+                    f"color: {COLORS['text_secondary']}; font-size: 11.5px; "
+                    "border: none; background: transparent;"
                 )
 
     # ------------------------------------------------------------------
@@ -640,23 +869,16 @@ class DiagnosticsView(QWidget):
         self.lbl_sum_cfgs.setText(str(config_count))
         self.lbl_sum_stats.setText("Activado" if stats_enabled else "Desactivado")
         self.lbl_sum_telem.setText("Activada" if telemetry_enabled else "Desactivada")
-        c = COLORS["warning"] if telemetry_enabled else COLORS["success"]
-        self.dot_telem.setStyleSheet(f"color: {c}; font-size: 9px; border: none;")
+        tok = "warning" if telemetry_enabled else "success"
+        self._dot_tokens[self.dot_telem] = tok
+        self.dot_telem.setStyleSheet(
+            f"color: {COLORS[tok]}; font-size: 9px; border: none; background: transparent;"
+        )
 
     def set_report(self, report: EnvironmentReport) -> None:
         self.lbl_summary.setText(report.summary_banner())
-        if report.gestures_ready:
-            self.lbl_summary.setStyleSheet(
-                "background-color: rgba(48, 209, 88, 0.12); "
-                f"border: 1px solid {COLORS['success']}; border-radius: 12px; "
-                f"padding: 12px 16px; color: {COLORS['success']}; font-weight: 700;"
-            )
-        else:
-            self.lbl_summary.setStyleSheet(
-                "background-color: rgba(255, 159, 10, 0.14); "
-                f"border: 1px solid {COLORS['warning']}; border-radius: 12px; "
-                f"padding: 12px 16px; color: {COLORS['warning']}; font-weight: 700;"
-            )
+        self._summary_state = bool(report.gestures_ready)
+        self._apply_summary_style()
 
         while self.checks_container.count():
             item = self.checks_container.takeAt(0)
@@ -664,11 +886,13 @@ class DiagnosticsView(QWidget):
             if w is not None:
                 w.hide()
                 w.deleteLater()
+        self._check_rows.clear()
 
         for chk in report.items:
             row = QFrame(self._db_panel)
             row.setStyleSheet(
-                f"QFrame {{ background-color: {COLORS['bg_elevated']}; border: none; border-radius: 10px; }}"
+                f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+                f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
             )
             h = QHBoxLayout(row)
             h.setContentsMargins(12, 8, 12, 8)
@@ -689,15 +913,21 @@ class DiagnosticsView(QWidget):
             v.setSpacing(1)
             lbl_t = QLabel(f"{chk.title}: {chk.summary}")
             lbl_t.setStyleSheet(
-                f"font-weight: 600; font-size: 12.5px; color: {COLORS['text_primary']}; border: none;"
+                f"font-weight: 600; font-size: 12.5px; color: {COLORS['text_primary']}; "
+                "border: none; background: transparent;"
             )
             v.addWidget(lbl_t)
+            lbl_d: Optional[QLabel] = None
             if chk.detail:
                 lbl_d = QLabel(chk.detail)
-                lbl_d.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 11.5px; border: none;")
+                lbl_d.setStyleSheet(
+                    f"color: {COLORS['text_secondary']}; font-size: 11.5px; "
+                    "border: none; background: transparent;"
+                )
                 lbl_d.setWordWrap(True)
                 v.addWidget(lbl_d)
             h.addLayout(v, stretch=1)
+            self._check_rows.append((row, badge, kind, lbl_t, lbl_d))
             self.checks_container.addWidget(row)
 
     def update_quality(self, qres: ImageQualityResult) -> None:
@@ -709,16 +939,25 @@ class DiagnosticsView(QWidget):
         self.bar_brightness.setValue(max(0, min(255, int(round(qres.brightness)))))
         self.bar_sharpness.setValue(max(0, min(100, int(round((qres.sharpness / 25.0) * 100)))))
 
-        b_c = COLORS["success"] if qres.lighting_ok else COLORS["warning"]
-        s_c = COLORS["success"] if qres.sharpness_ok else COLORS["warning"]
-        self.dot_bright.setStyleSheet(f"color: {b_c}; font-size: 9px; border: none;")
-        self.dot_sharp.setStyleSheet(f"color: {s_c}; font-size: 9px; border: none;")
+        b_tok = "success" if qres.lighting_ok else "warning"
+        s_tok = "success" if qres.sharpness_ok else "warning"
+        self._dot_tokens[self.dot_bright] = b_tok
+        self._dot_tokens[self.dot_sharp] = s_tok
+        self.dot_bright.setStyleSheet(
+            f"color: {COLORS[b_tok]}; font-size: 9px; border: none; background: transparent;"
+        )
+        self.dot_sharp.setStyleSheet(
+            f"color: {COLORS[s_tok]}; font-size: 9px; border: none; background: transparent;"
+        )
 
     def set_database_status(self, status: DatabaseStatus) -> None:
         """Actualiza el indicador de persistencia real (`PostgreSQL mova_db` vs `SQLite`)."""
         self.lbl_db_status.setText(status.label)
         self.lbl_db_status.setToolTip(status.detail)
         if status.connected_postgres:
+            self._db_tag_kind = "ok"
+            self._pg_tag_kind = "ok"
+            self._sq_tag_kind = "ok"
             self.lbl_db_status.setStyleSheet(tag_stylesheet("ok"))
             self.lbl_pg_sub.setText("Conexión activa · mova_db")
             self.lbl_pg_tag.setText("Conectado")
@@ -727,6 +966,9 @@ class DiagnosticsView(QWidget):
             self.lbl_sq_tag.setText("Listo")
             self.lbl_sq_tag.setStyleSheet(tag_stylesheet("ok"))
         else:
+            self._db_tag_kind = "ac"
+            self._pg_tag_kind = "no"
+            self._sq_tag_kind = "ok"
             self.lbl_db_status.setStyleSheet(tag_stylesheet("ac"))
             self.lbl_pg_sub.setText("No disponible · define DATABASE_URL en .env")
             self.lbl_pg_tag.setText("Sin conexión")

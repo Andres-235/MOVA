@@ -52,6 +52,8 @@ class StatsView(QWidget):
         self._stats_enabled: bool = True
         self._gesture_counts: dict[str, int] = {}
         self._top_gesture_override: Optional[str] = None
+        self._kpi_items: list[tuple[QLabel, QLabel, bool, bool]] = []
+        self._row_refs: list[tuple[QFrame, bool, QLabel, QProgressBar, QLabel]] = []
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -60,6 +62,7 @@ class StatsView(QWidget):
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        self._scroll = scroll
         content = QWidget(scroll)
         self._content = content
         root = QVBoxLayout(content)
@@ -137,6 +140,63 @@ class StatsView(QWidget):
         style_scroll_area(scroll, content)
         outer.addWidget(scroll)
 
+    def _style_kpi_item(
+        self,
+        lbl_val: QLabel,
+        lbl_cap: QLabel,
+        *,
+        accent: bool,
+        compact_value: bool,
+    ) -> None:
+        font_sz = "22px" if compact_value else "28px"
+        val_color = COLORS["accent"] if accent else COLORS["text_primary"]
+        lbl_val.setStyleSheet(
+            f"font-size: {font_sz}; font-weight: 800; color: {val_color}; "
+            "border: none; background: transparent;"
+        )
+        lbl_cap.setStyleSheet(
+            f"font-size: 13px; color: {COLORS['text_secondary']}; "
+            "border: none; background: transparent;"
+        )
+
+    @staticmethod
+    def _style_row_item(
+        row: QFrame,
+        has_border: bool,
+        lbl_n: QLabel,
+        bar: QProgressBar,
+        lbl_v: QLabel,
+    ) -> None:
+        border_bot = (
+            f"border-bottom: 1px solid {COLORS['border']};"
+            if has_border
+            else "border: none;"
+        )
+        row.setStyleSheet(f"QFrame {{ background: transparent; {border_bot} }}")
+        lbl_n.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 14.5px; font-weight: 700; "
+            "border: none; background: transparent;"
+        )
+        bar.setStyleSheet(
+            f"QProgressBar {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; "
+            "border-radius: 5px; max-height: 10px; min-height: 10px; } "
+            f"QProgressBar::chunk {{ background-color: {COLORS['accent']}; border-radius: 4px; }}"
+        )
+        lbl_v.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 13px; font-weight: 600; "
+            "border: none; background: transparent;"
+        )
+
+    def apply_theme(self) -> None:
+        style_scroll_area(self._scroll, self._content)
+        for lbl_val, lbl_cap, accent, compact_value in self._kpi_items:
+            self._style_kpi_item(
+                lbl_val, lbl_cap, accent=accent, compact_value=compact_value
+            )
+        for row, has_border, lbl_n, bar, lbl_v in self._row_refs:
+            self._style_row_item(row, has_border, lbl_n, bar, lbl_v)
+
     def _make_kpi_card(
         self,
         value: str,
@@ -150,18 +210,14 @@ class StatsView(QWidget):
         v = QVBoxLayout(card)
         v.setContentsMargins(18, 16, 18, 16)
         v.setSpacing(4)
-        font_sz = "22px" if compact_value else "28px"
-        val_color = COLORS["accent"] if accent else COLORS["text_primary"]
         lbl_val = QLabel(value, card)
         lbl_val.setWordWrap(compact_value)
-        lbl_val.setStyleSheet(
-            f"font-size: {font_sz}; font-weight: 800; color: {val_color}; border: none;"
-        )
         v.addWidget(lbl_val)
         lbl_cap = QLabel(caption, card)
-        lbl_cap.setStyleSheet(f"font-size: 13px; color: {COLORS['text_muted']}; border: none;")
         v.addWidget(lbl_cap)
         v.addStretch(1)
+        self._style_kpi_item(lbl_val, lbl_cap, accent=accent, compact_value=compact_value)
+        self._kpi_items.append((lbl_val, lbl_cap, accent, compact_value))
         return lbl_val, card
 
     def set_context(
@@ -415,6 +471,7 @@ class StatsView(QWidget):
             if w is not None:
                 w.hide()
                 w.deleteLater()
+        self._row_refs.clear()
 
         ranked = sorted(
             merged.items(),
@@ -442,21 +499,13 @@ class StatsView(QWidget):
 
         for idx, (gkey, info) in enumerate(ranked):
             row = QFrame(self._rows_panel)
-            border_bot = (
-                f"border-bottom: 1px solid {COLORS['border']};"
-                if idx < len(ranked) - 1
-                else "border: none;"
-            )
-            row.setStyleSheet(f"QFrame {{ background: transparent; {border_bot} }}")
+            has_border = idx < len(ranked) - 1
             rh = QHBoxLayout(row)
             rh.setContentsMargins(4, 12, 4, 12)
             rh.setSpacing(16)
 
             lbl_n = QLabel(display_titles.get(gkey) or self._friendly_title(gkey), row)
             lbl_n.setMinimumWidth(200)
-            lbl_n.setStyleSheet(
-                f"color: {COLORS['text_primary']}; font-size: 14.5px; font-weight: 700; border: none;"
-            )
             rh.addWidget(lbl_n, stretch=2)
 
             sessions = int(info["sessions_gestos"] + info["sessions_sin_gestos"])
@@ -465,11 +514,6 @@ class StatsView(QWidget):
             bar.setValue(max(4, int(round((sessions / max_metric) * 100.0))) if sessions > 0 else 0)
             bar.setTextVisible(False)
             bar.setFixedHeight(10)
-            bar.setStyleSheet(
-                f"QProgressBar {{ background-color: {COLORS['bg_elevated']}; border: none; "
-                "border-radius: 5px; max-height: 10px; min-height: 10px; } "
-                f"QProgressBar::chunk {{ background-color: {COLORS['accent']}; border-radius: 5px; }}"
-            )
             rh.addWidget(bar, stretch=3)
 
             best_score = int(info["best_score"])
@@ -482,8 +526,7 @@ class StatsView(QWidget):
             lbl_v = QLabel(detail, row)
             lbl_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             lbl_v.setMinimumWidth(240)
-            lbl_v.setStyleSheet(
-                f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 600; border: none;"
-            )
             rh.addWidget(lbl_v, stretch=2)
+            self._style_row_item(row, has_border, lbl_n, bar, lbl_v)
+            self._row_refs.append((row, has_border, lbl_n, bar, lbl_v))
             self._rows_layout.addWidget(row)

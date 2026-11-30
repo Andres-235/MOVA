@@ -26,6 +26,7 @@ from ui.theme.layout import (
     CONSOLE_DISPLAY_TITLES,
     CONSOLE_GRADIENTS,
     format_rom_title,
+    style_scroll_area,
     tag_stylesheet,
 )
 from ui.widgets.console_card import GameCoverCard
@@ -56,6 +57,10 @@ class LibraryView(QWidget):
         self._library = library
         self._roms_by_console: dict[str, list[RomEntry]] = {cid: [] for cid in RETRO_CONSOLE_IDS}
         self._section_widgets: dict[str, QWidget] = {}
+        self._console_jump_btns: dict[str, QPushButton] = {}
+        self._selected_console: str = "prototipo"
+        self._section_title_labels: list[QLabel] = []
+        self._section_badges: list[tuple[QLabel, str]] = []
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -96,18 +101,14 @@ class LibraryView(QWidget):
         jump_row.setSpacing(8)
         for cid in ("prototipo", "atari2600", "nes", "snes", "genesis"):
             btn = QPushButton(f"●  {CONSOLE_DISPLAY_TITLES[cid]}", container)
+            btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)
-            btn.setStyleSheet(
-                f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
-                f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
-                "border-radius: 99px; padding: 6px 14px; font-size: 13px; font-weight: 600; } "
-                f"QPushButton:hover {{ border-color: {COLORS['accent']}; }} "
-                f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
-            )
             btn.clicked.connect(lambda _chk, c=cid: self._scroll_to_console(c))
+            self._console_jump_btns[cid] = btn
             jump_row.addWidget(btn)
         jump_row.addStretch()
         cv.addLayout(jump_row)
+        self._apply_console_tab_styles()
 
         self._sections_layout = QVBoxLayout()
         self._sections_layout.setSpacing(24)
@@ -119,8 +120,41 @@ class LibraryView(QWidget):
         root.addStretch(1)
 
         self.scroll.setWidget(self._content)
+        style_scroll_area(self.scroll, self._content)
         outer.addWidget(self.scroll)
         self.refresh()
+
+    def _apply_console_tab_styles(self) -> None:
+        selected_css = (
+            f"QPushButton {{ background-color: {COLORS['accent']}; "
+            f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
+            "border-radius: 99px; padding: 6px 14px; font-size: 13px; font-weight: 700; } "
+            f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
+            f"border-color: {COLORS['accent_hover']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
+        )
+        idle_css = (
+            f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
+            f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; "
+            "border-radius: 99px; padding: 6px 14px; font-size: 13px; font-weight: 600; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
+            f"border-color: {COLORS['accent']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        for cid, btn in self._console_jump_btns.items():
+            is_sel = cid == self._selected_console
+            btn.setChecked(is_sel)
+            btn.setStyleSheet(selected_css if is_sel else idle_css)
+
+    def apply_theme(self) -> None:
+        style_scroll_area(self.scroll, self._content)
+        self._apply_console_tab_styles()
+        for lbl_c in self._section_title_labels:
+            lbl_c.setStyleSheet(
+                f"font-size: 16.5px; font-weight: 700; color: {COLORS['text_primary']};"
+            )
+        for badge, kind in self._section_badges:
+            badge.setStyleSheet(tag_stylesheet(kind))
 
     def set_library(self, library: ConfigurationLibrary) -> None:
         self._library = library
@@ -133,6 +167,8 @@ class LibraryView(QWidget):
         self.refresh()
 
     def _scroll_to_console(self, console_id: str) -> None:
+        self._selected_console = console_id
+        self._apply_console_tab_styles()
         w = self._section_widgets.get(console_id)
         if w is not None:
             self.scroll.ensureWidgetVisible(w, 0, 40)
@@ -149,6 +185,8 @@ class LibraryView(QWidget):
                 w.hide()
                 w.deleteLater()
         self._section_widgets.clear()
+        self._section_title_labels.clear()
+        self._section_badges.clear()
 
         for cid in ("prototipo", "atari2600", "nes", "snes", "genesis"):
             sec = QWidget(self._container)
@@ -188,11 +226,14 @@ class LibraryView(QWidget):
             lbl_c.setStyleSheet(
                 f"font-size: 16.5px; font-weight: 700; color: {COLORS['text_primary']};"
             )
+            self._section_title_labels.append(lbl_c)
             hdr.addWidget(lbl_c)
 
             ok_n = sum(1 for _, _, _, k in items if k == "ok")
+            badge_kind = "ok" if ok_n else "no"
             badge = QLabel(f"{ok_n}/{len(items)} listos", sec)
-            badge.setStyleSheet(tag_stylesheet("ok" if ok_n else "no"))
+            badge.setStyleSheet(tag_stylesheet(badge_kind))
+            self._section_badges.append((badge, badge_kind))
             hdr.addWidget(badge)
             hdr.addStretch()
 

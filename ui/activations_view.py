@@ -30,21 +30,32 @@ from catalog.consolas import CONTROL_PROTOTIPO, get_controller_profile
 from input.manager import ActionState
 from recognition.library import ConfigurationLibrary
 from recognition.storage import CalibrationProfile
-from ui.theme.layout import COLORS, CONSOLE_DISPLAY_TITLES, bgr_frame_to_qpixmap
+from ui.theme.layout import (
+    COLORS,
+    CONSOLE_DISPLAY_TITLES,
+    bgr_frame_to_qpixmap,
+    style_scroll_area,
+)
 
 _CAMERA_PLACEHOLDER_TEXT = "Presiona 'Iniciar monitor en vivo' para ver tu cámara"
 
-_ACT_BAR_IDLE = (
-    f"QProgressBar {{ background-color: {COLORS['bg_elevated']}; border: none; "
-    "border-radius: 4px; max-height: 8px; min-height: 8px; } "
-    f"QProgressBar::chunk {{ background-color: {COLORS['accent']}; border-radius: 4px; }}"
-)
 
-_ACT_BAR_ON = (
-    f"QProgressBar {{ background-color: {COLORS['bg_elevated']}; border: none; "
-    "border-radius: 4px; max-height: 8px; min-height: 8px; } "
-    f"QProgressBar::chunk {{ background-color: {COLORS['success']}; border-radius: 4px; }}"
-)
+def _act_bar_idle_style() -> str:
+    return (
+        f"QProgressBar {{ background-color: {COLORS['bg_elevated']}; "
+        f"border: 1px solid {COLORS['border']}; "
+        "border-radius: 5px; max-height: 10px; min-height: 10px; } "
+        f"QProgressBar::chunk {{ background-color: {COLORS['accent']}; border-radius: 4px; }}"
+    )
+
+
+def _act_bar_on_style() -> str:
+    return (
+        f"QProgressBar {{ background-color: {COLORS['bg_elevated']}; "
+        f"border: 1px solid {COLORS['success']}; "
+        "border-radius: 5px; max-height: 10px; min-height: 10px; } "
+        f"QProgressBar::chunk {{ background-color: {COLORS['success']}; border-radius: 4px; }}"
+    )
 
 
 @dataclass(frozen=True)
@@ -93,12 +104,14 @@ class ActivationsView(QWidget):
         self._monitor_running: bool = False
 
         self._row_widgets: dict[str, tuple[QProgressBar, QLabel, QLabel]] = {}
+        self._row_meta: dict[str, tuple[QFrame, bool, QLabel, QLabel]] = {}
         self._row_gesture_labels: dict[str, QLabel] = {}
         self._prev_active: dict[str, bool] = {}
         self._last_activated_ts: dict[str, float] = {}
         self._history: list[ActivationEvent] = []
         self._console_btns: dict[str, QPushButton] = {}
         self._filter_btns: dict[str, QPushButton] = {}
+        self._camera_status_kind: str = "idle"
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -107,7 +120,9 @@ class ActivationsView(QWidget):
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        self._scroll = scroll
         content = QWidget(scroll)
+        self._content = content
         root = QVBoxLayout(content)
         root.setContentsMargins(32, 28, 32, 32)
         root.setSpacing(14)
@@ -150,9 +165,10 @@ class ActivationsView(QWidget):
         seg_row.addStretch()
 
         lbl_cfg = QLabel("Configuración:", content)
+        self._lbl_cfg = lbl_cfg
         lbl_cfg.setProperty("role", "muted")
         lbl_cfg.setStyleSheet(
-            f"color: {COLORS['text_muted']}; font-size: 12.5px; font-weight: 600;"
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 600;"
         )
         seg_row.addWidget(lbl_cfg)
 
@@ -191,7 +207,7 @@ class ActivationsView(QWidget):
         self.lbl_camera_preview.setStyleSheet(
             f"background-color: {COLORS['bg_elevated']}; "
             f"border: 1px solid {COLORS['border']}; border-radius: 10px; "
-            f"color: {COLORS['text_muted']}; font-size: 12.5px; font-weight: 600; padding: 14px;"
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 600; padding: 14px;"
         )
         cv_box.addWidget(self.lbl_camera_preview, stretch=1)
         live_row.addWidget(cam_panel, stretch=2)
@@ -216,9 +232,9 @@ class ActivationsView(QWidget):
         self.lbl_no_profile_warning = QLabel("", live_panel)
         self.lbl_no_profile_warning.setWordWrap(True)
         self.lbl_no_profile_warning.setStyleSheet(
-            "background-color: rgba(255, 159, 10, 0.14); "
+            f"background-color: {COLORS['warning_bg']}; "
             f"border: 1px solid {COLORS['warning']}; border-radius: 10px; "
-            f"padding: 10px 14px; color: {COLORS['warning']}; font-size: 12.5px; font-weight: 600;"
+            f"padding: 10px 14px; color: {COLORS['warning_text']}; font-size: 12.5px; font-weight: 600;"
         )
         self.lbl_no_profile_warning.hide()
         lv.addWidget(self.lbl_no_profile_warning)
@@ -270,6 +286,7 @@ class ActivationsView(QWidget):
         root.addStretch(1)
 
         scroll.setWidget(content)
+        style_scroll_area(scroll, content)
         outer.addWidget(scroll)
 
         self._apply_seg_styles()
@@ -278,6 +295,73 @@ class ActivationsView(QWidget):
         self._rebuild_filter_pills()
         self._rebuild_timeline()
         self._update_calibration_banner()
+
+    def _apply_camera_status_style(self) -> None:
+        if self._camera_status_kind == "starting":
+            color = COLORS["accent"]
+            weight = 600
+        elif self._camera_status_kind == "ok":
+            color = COLORS["success_text"]
+            weight = 700
+        elif self._camera_status_kind == "warn":
+            color = COLORS["warning_text"]
+            weight = 600
+        else:
+            color = COLORS["text_secondary"]
+            weight = 600
+        self.lbl_camera_status.setStyleSheet(
+            f"color: {color}; font-size: 12px; font-weight: {weight};"
+        )
+
+    def apply_theme(self) -> None:
+        style_scroll_area(self._scroll, self._content)
+        self._lbl_cfg.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 600;"
+        )
+        self.lbl_camera_preview.setStyleSheet(
+            f"background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 10px; "
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 600; padding: 14px;"
+        )
+        self._apply_camera_status_style()
+        self.lbl_no_profile_warning.setStyleSheet(
+            f"background-color: {COLORS['warning_bg']}; "
+            f"border: 1px solid {COLORS['warning']}; border-radius: 10px; "
+            f"padding: 10px 14px; color: {COLORS['warning_text']}; font-size: 12.5px; font-weight: 600;"
+        )
+        self._apply_seg_styles()
+        self._apply_filter_styles()
+
+        idle_css = _act_bar_idle_style()
+        on_css = _act_bar_on_style()
+        for btn_name, (bar, lbl_p, lbl_s) in self._row_widgets.items():
+            is_on = bool(self._prev_active.get(btn_name, False))
+            bar.setStyleSheet(on_css if is_on else idle_css)
+            lbl_p.setStyleSheet(
+                f"color: {COLORS['success_text'] if is_on else COLORS['text_primary']}; "
+                "font-size: 13px; font-weight: 700; border: none; background: transparent;"
+            )
+            lbl_s.setStyleSheet(
+                f"color: {COLORS['success_text'] if is_on else COLORS['text_secondary']}; "
+                f"font-size: 12px; font-weight: {700 if is_on else 600}; border: none; background: transparent;"
+            )
+            meta = self._row_meta.get(btn_name)
+            if meta is not None:
+                row, has_border, lbl_n, lbl_g = meta
+                border_bot = (
+                    f"border-bottom: 1px solid {COLORS['border']};"
+                    if has_border
+                    else "border: none;"
+                )
+                row.setStyleSheet(f"QFrame {{ background: transparent; {border_bot} }}")
+                lbl_n.setStyleSheet(
+                    f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; "
+                    "border: none; background: transparent;"
+                )
+                lbl_g.setStyleSheet(
+                    f"color: {COLORS['text_secondary']}; font-size: 12px; border: none; background: transparent;"
+                )
+        self._rebuild_timeline()
 
     # ------------------------------------------------------------------
     # API pública
@@ -332,9 +416,8 @@ class ActivationsView(QWidget):
             self.btn_toggle_monitor.setText("Detener monitor")
             self.btn_toggle_monitor.setProperty("variant", "dangerSolid")
             self.lbl_camera_status.setText("Iniciando cámara...")
-            self.lbl_camera_status.setStyleSheet(
-                f"color: {COLORS['accent']}; font-size: 12px; font-weight: 600;"
-            )
+            self._camera_status_kind = "starting"
+            self._apply_camera_status_style()
         else:
             self.btn_toggle_monitor.setText("Iniciar monitor en vivo")
             self.btn_toggle_monitor.setProperty("variant", "primary")
@@ -346,9 +429,8 @@ class ActivationsView(QWidget):
         self.lbl_camera_preview.setPixmap(QPixmap())
         self.lbl_camera_preview.setText(_CAMERA_PLACEHOLDER_TEXT)
         self.lbl_camera_status.setText("Detenida")
-        self.lbl_camera_status.setStyleSheet(
-            f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 600;"
-        )
+        self._camera_status_kind = "idle"
+        self._apply_camera_status_style()
 
     def update_camera_frame(
         self,
@@ -380,14 +462,12 @@ class ActivationsView(QWidget):
         fps_note = f" · {fps:.0f} FPS" if fps > 0.5 else ""
         if face_detected:
             self.lbl_camera_status.setText(f"Rostro detectado{fps_note}")
-            self.lbl_camera_status.setStyleSheet(
-                f"color: {COLORS['success']}; font-size: 12px; font-weight: 700;"
-            )
+            self._camera_status_kind = "ok"
+            self._apply_camera_status_style()
         else:
             self.lbl_camera_status.setText(f"Buscando rostro...{fps_note}")
-            self.lbl_camera_status.setStyleSheet(
-                f"color: {COLORS['warning']}; font-size: 12px; font-weight: 600;"
-            )
+            self._camera_status_kind = "warn"
+            self._apply_camera_status_style()
 
     def _list_library_configs_for_console(
         self, console_id: str
@@ -591,17 +671,21 @@ class ActivationsView(QWidget):
         self, state: Optional[ActionState], threshold: Optional[float] = None
     ) -> None:
         """Consume el `ActionState` real emitido por `VisionService.action_state_updated`."""
+        idle_css = _act_bar_idle_style()
+        on_css = _act_bar_on_style()
         if not self._has_matching_calibration():
             for btn_name, (bar, lbl_p, lbl_s) in self._row_widgets.items():
                 bar.setValue(0)
-                bar.setStyleSheet(_ACT_BAR_IDLE)
+                bar.setStyleSheet(idle_css)
                 lbl_p.setText("0%")
                 lbl_p.setStyleSheet(
-                    f"color: {COLORS['text_primary']}; font-size: 13px; font-weight: 700; border: none;"
+                    f"color: {COLORS['text_primary']}; font-size: 13px; font-weight: 700; "
+                    "border: none; background: transparent;"
                 )
                 lbl_s.setText("Sin calibrar")
                 lbl_s.setStyleSheet(
-                    f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 600; border: none;"
+                    f"color: {COLORS['text_secondary']}; font-size: 12px; font-weight: 600; "
+                    "border: none; background: transparent;"
                 )
                 self._prev_active[btn_name] = False
             return
@@ -621,11 +705,11 @@ class ActivationsView(QWidget):
             is_on = face_ok and (btn_name in active_set)
 
             bar.setValue(pct)
-            bar.setStyleSheet(_ACT_BAR_ON if is_on else _ACT_BAR_IDLE)
+            bar.setStyleSheet(on_css if is_on else idle_css)
             lbl_p.setText(f"{pct}%")
             lbl_p.setStyleSheet(
-                f"color: {COLORS['success'] if is_on else COLORS['text_primary']}; "
-                "font-size: 13px; font-weight: 700; border: none;"
+                f"color: {COLORS['success_text'] if is_on else COLORS['text_primary']}; "
+                "font-size: 13px; font-weight: 700; border: none; background: transparent;"
             )
 
             was_on = self._prev_active.get(btn_name, False)
@@ -648,13 +732,15 @@ class ActivationsView(QWidget):
             if is_on:
                 lbl_s.setText("ACTIVO ✓")
                 lbl_s.setStyleSheet(
-                    f"color: {COLORS['success']}; font-size: 12px; font-weight: 700; border: none;"
+                    f"color: {COLORS['success_text']}; font-size: 12px; font-weight: 700; "
+                    "border: none; background: transparent;"
                 )
             else:
                 last_ts = self._last_activated_ts.get(btn_name)
                 lbl_s.setText(_format_ago(last_ts, now) if last_ts is not None else "En reposo")
                 lbl_s.setStyleSheet(
-                    f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 600; border: none;"
+                    f"color: {COLORS['text_secondary']}; font-size: 12px; font-weight: 600; "
+                    "border: none; background: transparent;"
                 )
 
         if timeline_changed:
@@ -688,13 +774,15 @@ class ActivationsView(QWidget):
             btn.setChecked(on)
             if on:
                 btn.setStyleSheet(
-                    f"QPushButton {{ background-color: {COLORS['accent']}; color: #ffffff; "
-                    "border: none; border-radius: 9px; padding: 6px 12px; font-size: 12.5px; font-weight: 700; }"
+                    f"QPushButton {{ background-color: {COLORS['accent']}; color: {COLORS['text_on_accent']}; "
+                    f"border: 1px solid {COLORS['accent']}; border-radius: 9px; "
+                    "padding: 6px 12px; font-size: 12.5px; font-weight: 700; }"
                 )
             else:
                 btn.setStyleSheet(
                     f"QPushButton {{ background-color: {COLORS['bg_elevated']}; color: {COLORS['text_primary']}; "
-                    "border: 1px solid transparent; border-radius: 9px; padding: 6px 12px; font-size: 12.5px; font-weight: 600; } "
+                    f"border: 1px solid {COLORS['border']}; border-radius: 9px; "
+                    "padding: 6px 12px; font-size: 12.5px; font-weight: 600; } "
                     f"QPushButton:hover {{ border-color: {COLORS['accent']}; }}"
                 )
 
@@ -704,13 +792,15 @@ class ActivationsView(QWidget):
             btn.setChecked(on)
             if on:
                 btn.setStyleSheet(
-                    f"QPushButton {{ background-color: {COLORS['accent']}; color: #ffffff; "
-                    "border: none; border-radius: 9px; padding: 5px 11px; font-size: 12px; font-weight: 700; }"
+                    f"QPushButton {{ background-color: {COLORS['accent']}; color: {COLORS['text_on_accent']}; "
+                    f"border: 1px solid {COLORS['accent']}; border-radius: 9px; "
+                    "padding: 5px 11px; font-size: 12px; font-weight: 700; }"
                 )
             else:
                 btn.setStyleSheet(
                     f"QPushButton {{ background-color: {COLORS['bg_elevated']}; color: {COLORS['text_primary']}; "
-                    "border: 1px solid transparent; border-radius: 9px; padding: 5px 11px; font-size: 12px; font-weight: 600; } "
+                    f"border: 1px solid {COLORS['border']}; border-radius: 9px; "
+                    "padding: 5px 11px; font-size: 12px; font-weight: 600; } "
                     f"QPushButton:hover {{ border-color: {COLORS['accent']}; }}"
                 )
 
@@ -722,6 +812,7 @@ class ActivationsView(QWidget):
                 w.hide()
                 w.deleteLater()
         self._row_widgets.clear()
+        self._row_meta.clear()
         self._row_gesture_labels.clear()
 
         buttons = self._current_button_names()
@@ -737,11 +828,13 @@ class ActivationsView(QWidget):
             f"{len(buttons)} entradas{prof_note}"
         )
 
+        idle_css = _act_bar_idle_style()
         for idx, bname in enumerate(buttons):
             row = QFrame(self._rows_host)
+            has_border = idx < len(buttons) - 1
             border_bot = (
                 f"border-bottom: 1px solid {COLORS['border']};"
-                if idx < len(buttons) - 1
+                if has_border
                 else "border: none;"
             )
             row.setStyleSheet(f"QFrame {{ background: transparent; {border_bot} }}")
@@ -753,13 +846,16 @@ class ActivationsView(QWidget):
             name_box.setSpacing(8)
             lbl_n = QLabel(bname, row)
             lbl_n.setStyleSheet(
-                f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; border: none;"
+                f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; "
+                "border: none; background: transparent;"
             )
             lbl_n.setMinimumWidth(86)
             name_box.addWidget(lbl_n)
 
             lbl_g = QLabel(labels[bname], row)
-            lbl_g.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px; border: none;")
+            lbl_g.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; font-size: 12px; border: none; background: transparent;"
+            )
             lbl_g.setMinimumWidth(120)
             name_box.addWidget(lbl_g)
             rh.addLayout(name_box)
@@ -768,14 +864,15 @@ class ActivationsView(QWidget):
             bar.setRange(0, 100)
             bar.setValue(0)
             bar.setTextVisible(False)
-            bar.setStyleSheet(_ACT_BAR_IDLE)
+            bar.setStyleSheet(idle_css)
             rh.addWidget(bar, stretch=1)
 
             lbl_p = QLabel("0%", row)
             lbl_p.setFixedWidth(48)
             lbl_p.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             lbl_p.setStyleSheet(
-                f"color: {COLORS['text_primary']}; font-size: 13px; font-weight: 700; border: none;"
+                f"color: {COLORS['text_primary']}; font-size: 13px; font-weight: 700; "
+                "border: none; background: transparent;"
             )
             rh.addWidget(lbl_p)
 
@@ -783,12 +880,14 @@ class ActivationsView(QWidget):
             lbl_s.setFixedWidth(96)
             lbl_s.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             lbl_s.setStyleSheet(
-                f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 600; border: none;"
+                f"color: {COLORS['text_secondary']}; font-size: 12px; font-weight: 600; "
+                "border: none; background: transparent;"
             )
             rh.addWidget(lbl_s)
 
             self._rows_layout.addWidget(row)
             self._row_widgets[bname] = (bar, lbl_p, lbl_s)
+            self._row_meta[bname] = (row, has_border, lbl_n, lbl_g)
             self._row_gesture_labels[bname] = lbl_g
 
     def _rebuild_filter_pills(self) -> None:
@@ -844,7 +943,7 @@ class ActivationsView(QWidget):
         now = time.time()
         for idx, ev in enumerate(filtered[:40]):
             row = QFrame(self._timeline_host)
-            bg = "rgba(48, 209, 88, 0.12)" if idx == 0 else "transparent"
+            bg = COLORS["success_bg"] if idx == 0 else "transparent"
             row.setStyleSheet(
                 f"QFrame {{ background-color: {bg}; border-radius: 9px; border: none; }}"
             )
@@ -853,33 +952,40 @@ class ActivationsView(QWidget):
             rh.setSpacing(10)
 
             dot = QLabel("●")
-            dot.setStyleSheet(f"color: {COLORS['success']}; font-size: 9px; border: none;")
+            dot.setStyleSheet(
+                f"color: {COLORS['success']}; font-size: 9px; border: none; background: transparent;"
+            )
             rh.addWidget(dot)
 
             lbl_t = QLabel(ev.hhmmss)
             lbl_t.setStyleSheet(
-                f"color: {COLORS['text_muted']}; font-family: Consolas, monospace; "
-                "font-size: 12px; border: none;"
+                f"color: {COLORS['text_secondary']}; font-family: Consolas, monospace; "
+                "font-size: 12px; border: none; background: transparent;"
             )
             lbl_t.setFixedWidth(68)
             rh.addWidget(lbl_t)
 
             lbl_b = QLabel(
-                f"<b>{ev.button}</b>  <span style='color:{COLORS['text_muted']};'>{ev.label}</span>"
+                f"<b>{ev.button}</b>  <span style='color:{COLORS['text_secondary']};'>{ev.label}</span>"
             )
             lbl_b.setTextFormat(Qt.RichText)
-            lbl_b.setStyleSheet(f"color: {COLORS['text_primary']}; font-size: 13px; border: none;")
+            lbl_b.setStyleSheet(
+                f"color: {COLORS['text_primary']}; font-size: 13px; border: none; background: transparent;"
+            )
             rh.addWidget(lbl_b, stretch=1)
 
             lbl_ago = QLabel(_format_ago(ev.timestamp, now))
-            lbl_ago.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 11.5px; border: none;")
+            lbl_ago.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; font-size: 11.5px; border: none; background: transparent;"
+            )
             rh.addWidget(lbl_ago)
 
             lbl_p = QLabel(f"{int(round(ev.score * 100))}%")
             lbl_p.setFixedWidth(48)
             lbl_p.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             lbl_p.setStyleSheet(
-                f"color: {COLORS['success']}; font-size: 12.5px; font-weight: 700; border: none;"
+                f"color: {COLORS['success_text']}; font-size: 12.5px; font-weight: 700; "
+                "border: none; background: transparent;"
             )
             rh.addWidget(lbl_p)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 from pathlib import Path
 import re
 import tempfile
@@ -87,6 +88,7 @@ DARK_COLORS: dict[str, str] = {
     "primary_focus_border": "#FFFFFF",
     "checkbox_border": "#64748B",
     "success_btn_text": "#07190D",
+    "text_on_accent": "#FFFFFF",
     "success_text": "#30D158",
     "warning_text": "#FF9F0A",
     "danger_text": "#FF453A",
@@ -127,6 +129,7 @@ LIGHT_COLORS: dict[str, str] = {
     "primary_focus_border": "#111827",
     "checkbox_border": "#64748B",
     "success_btn_text": "#FFFFFF",
+    "text_on_accent": "#FFFFFF",
     "success_text": "#15803D",
     "warning_text": "#B45309",
     "danger_text": "#B91C1C",
@@ -611,7 +614,7 @@ QPushButton[navBtn="true"], QPushButton[actionBtn="true"] {{
 
 QPushButton[variant="primary"] {{
     background-color: {p["accent"]};
-    color: #FFFFFF;
+    color: {p["text_on_accent"]};
     border: 2px solid {p["accent"]};
     font-weight: 700;
     min-height: 44px;
@@ -696,7 +699,7 @@ QPushButton[variant="danger"]:focus {{
 
 QPushButton[variant="dangerSolid"] {{
     background-color: {p["danger"]};
-    color: #FFFFFF;
+    color: {p["text_on_accent"]};
     border: 2px solid {p["danger"]};
     font-weight: 700;
     min-height: 44px;
@@ -769,7 +772,7 @@ QComboBox QAbstractItemView {{
     background-color: {p["bg_surface"]};
     color: {p["text_primary"]};
     selection-background-color: {p["accent"]};
-    selection-color: #FFFFFF;
+    selection-color: {p["text_on_accent"]};
     border: 1px solid {p["border"]};
     border-radius: 8px;
     padding: 4px;
@@ -832,7 +835,7 @@ QRadioButton::indicator:checked {{
 
 QProgressBar {{
     background-color: {p["bg_elevated"]};
-    border: none;
+    border: 1px solid {p["border"]};
     border-radius: 6px;
     text-align: center;
     color: {p["text_primary"]};
@@ -843,7 +846,7 @@ QProgressBar {{
 
 QProgressBar::chunk {{
     background-color: {p["accent"]};
-    border-radius: 6px;
+    border-radius: 5px;
 }}
 
 QSlider {{
@@ -865,7 +868,7 @@ QSlider::sub-page:horizontal {{
 
 QSlider::handle:horizontal {{
     background: {p["accent"]};
-    border: 2px solid #FFFFFF;
+    border: 2px solid {p["text_on_accent"]};
     width: 16px;
     height: 16px;
     margin: -7px 0;
@@ -874,7 +877,7 @@ QSlider::handle:horizontal {{
 
 QSlider::handle:focus {{
     background: {p["accent_hover"]};
-    border: 2px solid #FFFFFF;
+    border: 2px solid {p["text_on_accent"]};
 }}
 
 QMenu {{
@@ -1029,9 +1032,12 @@ def style_scroll_area(scroll: QScrollArea, content: Optional[QWidget] = None) ->
         )
 
 
+_APPLYING_APP_THEME: bool = False
+
+
 def apply_app_theme(app: Optional[QApplication], theme_mode: str = "system") -> str:
     """Resuelve `'system' | 'dark' | 'light'`, actualiza `COLORS`, reaplica QSS y viewports."""
-    global _CURRENT_THEME_MODE, _ACTIVE_RESOLVED_THEME, APP_STYLESHEET
+    global _CURRENT_THEME_MODE, _ACTIVE_RESOLVED_THEME, APP_STYLESHEET, _APPLYING_APP_THEME
     normalized = str(theme_mode or "system").strip().lower()
     if normalized not in ("system", "dark", "light"):
         normalized = "system"
@@ -1048,10 +1054,37 @@ def apply_app_theme(app: Optional[QApplication], theme_mode: str = "system") -> 
     target_app = app if app is not None else QApplication.instance()
     if target_app is not None:
         target_app.setStyleSheet(qss)
-        for top in target_app.topLevelWidgets():
-            for sa in top.findChildren(QScrollArea):
-                style_scroll_area(sa)
-            top.update()
+        if not _APPLYING_APP_THEME:
+            _APPLYING_APP_THEME = True
+            try:
+                for top in target_app.topLevelWidgets():
+                    for sa in top.findChildren(QScrollArea):
+                        style_scroll_area(sa)
+                    candidates = list(top.findChildren(QWidget))
+                    if not top.inherits("QMainWindow"):
+                        candidates.insert(0, top)
+                    for widget in candidates:
+                        fn = getattr(widget, "apply_theme", None)
+                        if not callable(fn):
+                            continue
+                        try:
+                            sig = inspect.signature(fn)
+                            has_required = any(
+                                param.default is inspect.Parameter.empty
+                                and param.kind in (
+                                    inspect.Parameter.POSITIONAL_ONLY,
+                                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                    inspect.Parameter.KEYWORD_ONLY,
+                                )
+                                for param in sig.parameters.values()
+                            )
+                            if not has_required:
+                                fn()
+                        except Exception:
+                            pass
+                    top.update()
+            finally:
+                _APPLYING_APP_THEME = False
     return resolved
 
 

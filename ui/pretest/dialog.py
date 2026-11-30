@@ -136,6 +136,7 @@ class PreTestView(QWidget):
         self._ordered_buttons: list[tuple[str, str]] = []
         self._progress_item_labels: list[QLabel] = []
         self._last_status: Optional[PreTestStatus] = None
+        self._cam_status_kind: str = "idle"
         self.controller: Optional[PreTestController] = None
 
         self._build_ui()
@@ -273,14 +274,14 @@ class PreTestView(QWidget):
         tl_v.setSpacing(2)
         self.lbl_top_left_button = QLabel("Botón: Pose neutral", self.top_left_indicator)
         self.lbl_top_left_button.setStyleSheet(
-            f"font-size: 14px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+            f"font-size: 14px; font-weight: 800; color: {COLORS['accent']}; border: none; background: transparent;"
         )
         self.lbl_top_left_button.setWordWrap(True)
         tl_v.addWidget(self.lbl_top_left_button)
 
         self.lbl_top_left_label = QLabel("Mira al frente en reposo", self.top_left_indicator)
         self.lbl_top_left_label.setStyleSheet(
-            f"font-size: 13px; color: {COLORS['text_primary']}; font-weight: 600; border: none;"
+            f"font-size: 13px; color: {COLORS['text_primary']}; font-weight: 600; border: none; background: transparent;"
         )
         self.lbl_top_left_label.setWordWrap(True)
         tl_v.addWidget(self.lbl_top_left_label)
@@ -293,11 +294,11 @@ class PreTestView(QWidget):
         sens_l = QHBoxLayout(sens_box)
         sens_l.setContentsMargins(0, 2, 0, 2)
         sens_l.setSpacing(10)
-        lbl_s = QLabel("Sensibilidad", sens_box)
-        lbl_s.setStyleSheet(
-            f"color: {COLORS['text_secondary']}; font-size: 13.5px; font-weight: 600;"
+        self._lbl_sensitivity = QLabel("Sensibilidad", sens_box)
+        self._lbl_sensitivity.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 13.5px; font-weight: 600;"
         )
-        sens_l.addWidget(lbl_s)
+        sens_l.addWidget(self._lbl_sensitivity)
 
         self.slider_sensitivity = QSlider(Qt.Horizontal, sens_box)
         self.slider_sensitivity.setRange(20, 90)
@@ -350,20 +351,20 @@ class PreTestView(QWidget):
 
         self.lbl_step = QLabel("Paso 0/0 — Comprobando pose neutral", self.target_card)
         self.lbl_step.setStyleSheet(
-            f"color: {COLORS['text_muted']}; font-weight: 700; font-size: 13px; border: none;"
+            f"color: {COLORS['text_secondary']}; font-weight: 700; font-size: 13px; border: none; background: transparent;"
         )
         tc_layout.addWidget(self.lbl_step)
 
         self.lbl_target_button = QLabel("Pose neutral", self.target_card)
         self.lbl_target_button.setStyleSheet(
-            f"font-size: 26px; font-weight: 800; color: {COLORS['accent']}; border: none;"
+            f"font-size: 26px; font-weight: 800; color: {COLORS['accent']}; border: none; background: transparent;"
         )
         self.lbl_target_button.setWordWrap(True)
         tc_layout.addWidget(self.lbl_target_button)
 
         self.lbl_target_label = QLabel("Mira al frente en reposo...", self.target_card)
         self.lbl_target_label.setStyleSheet(
-            f"font-size: 15px; color: {COLORS['text_primary']}; font-weight: 600; border: none;"
+            f"font-size: 15px; color: {COLORS['text_primary']}; font-weight: 600; border: none; background: transparent;"
         )
         self.lbl_target_label.setWordWrap(True)
         tc_layout.addWidget(self.lbl_target_label)
@@ -373,13 +374,13 @@ class PreTestView(QWidget):
         )
         self.lbl_attempts.setWordWrap(True)
         self.lbl_attempts.setStyleSheet(
-            f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 600; border: none;"
+            f"color: {COLORS['text_secondary']}; font-size: 13px; font-weight: 600; border: none; background: transparent;"
         )
         tc_layout.addWidget(self.lbl_attempts)
 
         self.lbl_time_remaining = QLabel("Tiempo del intento", self.target_card)
         self.lbl_time_remaining.setStyleSheet(
-            f"color: {COLORS['text_secondary']}; font-size: 13px; font-weight: 600; border: none;"
+            f"color: {COLORS['text_secondary']}; font-size: 13px; font-weight: 600; border: none; background: transparent;"
         )
         tc_layout.addWidget(self.lbl_time_remaining)
 
@@ -830,11 +831,13 @@ class PreTestView(QWidget):
             self.lbl_camera_preview.setText("")
             self.lbl_camera_preview.setPixmap(pix)
         if obs.face_detected:
+            self._cam_status_kind = "ok"
             self.lbl_cam_status.setText("Rostro detectado")
             self.lbl_cam_status.setStyleSheet(
                 f"color: {COLORS['success_text']}; font-size: 12.5px; font-weight: 700;"
             )
         else:
+            self._cam_status_kind = "warn"
             self.lbl_cam_status.setText("Buscando rostro...")
             self.lbl_cam_status.setStyleSheet(
                 f"color: {COLORS['warning_text']}; font-size: 12.5px; font-weight: 600;"
@@ -952,14 +955,47 @@ class PreTestView(QWidget):
                     "padding: 4px 8px; border-radius: 7px; border: none; background: transparent;"
                 )
 
+    def _style_target_card_texts(self, *, highlight_primary: bool = False) -> None:
+        meta_color = COLORS["text_primary"] if highlight_primary else COLORS["text_secondary"]
+        self.lbl_top_left_label.setStyleSheet(
+            f"font-size: 13px; color: {COLORS['text_primary']}; font-weight: 600; border: none; background: transparent;"
+        )
+        self.lbl_step.setStyleSheet(
+            f"color: {meta_color}; font-weight: 700; font-size: 13px; border: none; background: transparent;"
+        )
+        self.lbl_target_label.setStyleSheet(
+            f"font-size: 15px; color: {COLORS['text_primary']}; font-weight: 600; border: none; background: transparent;"
+        )
+        self.lbl_attempts.setStyleSheet(
+            f"color: {meta_color}; font-size: 13px; font-weight: 600; border: none; background: transparent;"
+        )
+        self.lbl_time_remaining.setStyleSheet(
+            f"color: {meta_color}; font-size: 13px; font-weight: 600; border: none; background: transparent;"
+        )
+
     def apply_theme(self) -> None:
         style_scroll_area(self._scroll, self._content)
         style_scroll_area(self.right_scroll)
         self.lbl_game_badge.setStyleSheet(tag_stylesheet("ac"))
+        if self._cam_status_kind == "ok":
+            self.lbl_cam_status.setStyleSheet(
+                f"color: {COLORS['success_text']}; font-size: 12.5px; font-weight: 700;"
+            )
+        elif self._cam_status_kind == "warn":
+            self.lbl_cam_status.setStyleSheet(
+                f"color: {COLORS['warning_text']}; font-size: 12.5px; font-weight: 600;"
+            )
+        else:
+            self.lbl_cam_status.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 600;"
+            )
         self.lbl_camera_preview.setStyleSheet(
             f"background-color: {COLORS['bg_elevated']}; "
             f"border: 1px solid {COLORS['border']}; border-radius: 10px; "
-            f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 600; padding: 0px;"
+            f"color: {COLORS['text_secondary']}; font-size: 13px; font-weight: 600; padding: 0px;"
+        )
+        self._lbl_sensitivity.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 13.5px; font-weight: 600;"
         )
         self.lbl_sensitivity_val.setStyleSheet(
             f"color: {COLORS['accent']}; font-size: 13.5px; font-weight: 700;"
@@ -971,7 +1007,7 @@ class PreTestView(QWidget):
             f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
         )
         self._lbl_progress_list_title.setStyleSheet(
-            f"color: {COLORS['text_muted']}; font-size: 11.5px; font-weight: 700; "
+            f"color: {COLORS['text_secondary']}; font-size: 11.5px; font-weight: 700; "
             "letter-spacing: 0.6px; border: none; background: transparent;"
         )
         self._progress_scroll.setStyleSheet(
@@ -984,10 +1020,10 @@ class PreTestView(QWidget):
             f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
         )
         self.lbl_guide_subcue.setStyleSheet(
-            f"color: {COLORS['text_secondary']}; font-size: 12.5px; border: none;"
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; border: none; background: transparent;"
         )
         self.lbl_guide_instruction.setStyleSheet(
-            f"color: {COLORS['text_secondary']}; font-size: 13.5px; border: none;"
+            f"color: {COLORS['text_secondary']}; font-size: 13.5px; border: none; background: transparent;"
         )
         self.neutral_recovery_panel.setStyleSheet(
             f"QFrame#pretestNeutralRecovery {{ background-color: {COLORS['warning_bg']}; "
@@ -1004,14 +1040,29 @@ class PreTestView(QWidget):
             f"border: 1.5px solid {COLORS['warning']}; border-radius: 12px; }}"
         )
         self.lbl_failure_recommendation.setStyleSheet(
-            f"color: {COLORS['warning_text']}; font-size: 13.5px; font-weight: 700; border: none;"
+            f"color: {COLORS['warning_text']}; font-size: 13.5px; font-weight: 700; border: none; background: transparent;"
         )
         self.lbl_failure_affected_games.setStyleSheet(
-            f"color: {COLORS['text_muted']}; font-size: 12.5px; border: none;"
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; border: none; background: transparent;"
         )
-        self.lbl_status.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px;")
+        self.lbl_status.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 13px;")
         if self._last_status is not None:
             self._render_status(self._last_status)
+        else:
+            self.top_left_indicator.setStyleSheet(
+                f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+                f"border: 2px solid {COLORS['accent']}; border-radius: 12px; }}"
+            )
+            self.lbl_top_left_button.setStyleSheet(
+                f"font-size: 14px; font-weight: 800; color: {COLORS['accent']}; border: none; background: transparent;"
+            )
+            self.lbl_target_button.setStyleSheet(
+                f"font-size: 26px; font-weight: 800; color: {COLORS['accent']}; border: none; background: transparent;"
+            )
+            self.lbl_guide_cue.setStyleSheet(
+                f"color: {COLORS['accent']}; font-size: 15px; font-weight: 800; border: none; background: transparent;"
+            )
+            self._style_target_card_texts(highlight_primary=False)
         self.avatar_widget.update()
 
     def _render_status(self, st: PreTestStatus) -> None:
@@ -1045,6 +1096,7 @@ class PreTestView(QWidget):
                 f"Mira al frente en reposo ({len(self._neutral_samples)}/8)"
             )
             self.target_card.setStyleSheet("")
+            self._style_target_card_texts(highlight_primary=False)
             self.lbl_step.setText("Paso previo — Compatibilidad neutral")
             self.lbl_target_button.setText("Mira al frente en reposo")
             self.lbl_target_button.setStyleSheet(
@@ -1092,6 +1144,7 @@ class PreTestView(QWidget):
                 f"QFrame[card='true'] {{ background-color: {COLORS['warning_bg']}; "
                 f"border: 1.5px solid {COLORS['warning']}; border-radius: 14px; }}"
             )
+            self._style_target_card_texts(highlight_primary=True)
             self.lbl_step.setText("Referencia neutral no compatible")
             self.lbl_target_button.setText("Ajuste requerido")
             self.lbl_target_button.setStyleSheet(
@@ -1126,6 +1179,7 @@ class PreTestView(QWidget):
             )
             self.lbl_top_left_label.setText(f"Etiqueta: «{st.current_label}»")
             self.target_card.setStyleSheet("")
+            self._style_target_card_texts(highlight_primary=False)
             self.lbl_step.setText(
                 f"Botón {st.step_index + 1} de {st.total_steps} — Intento "
                 f"{min(st.attempts_used + 1, st.max_attempts)}/{st.max_attempts}"
@@ -1172,6 +1226,7 @@ class PreTestView(QWidget):
                 f"QFrame[card='true'] {{ background-color: {COLORS['success_bg']}; "
                 f"border: 2px solid {COLORS['success']}; border-radius: 14px; }}"
             )
+            self._style_target_card_texts(highlight_primary=True)
             self.lbl_target_button.setText(f"✓ ¡Reconocido! — {st.current_button}")
             self.lbl_target_button.setStyleSheet(
                 f"font-size: 26px; font-weight: 800; color: {COLORS['success_text']}; border: none; background: transparent;"
@@ -1221,6 +1276,7 @@ class PreTestView(QWidget):
                 f"QFrame[card='true'] {{ background-color: {COLORS['danger_bg']}; "
                 f"border: 1.5px solid {COLORS['danger']}; border-radius: 14px; }}"
             )
+            self._style_target_card_texts(highlight_primary=True)
             self.lbl_step.setText("Prueba previa pausada (2/2 intentos fallidos)")
             self.lbl_target_button.setText(f"Fallo en: {st.failed_button}")
             self.lbl_target_button.setStyleSheet(

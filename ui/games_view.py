@@ -363,7 +363,7 @@ class GamesView(QWidget):
 
         self.lbl_side_desc = QLabel("")
         self.lbl_side_desc.setWordWrap(True)
-        self.lbl_side_desc.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12.5px;")
+        self.lbl_side_desc.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12.5px;")
         sv.addWidget(self.lbl_side_desc)
 
         self.lbl_side_inputs = QLabel("")
@@ -381,7 +381,7 @@ class GamesView(QWidget):
 
         lbl_cfg = QLabel("Configuración")
         self._lbl_cfg_label = lbl_cfg
-        lbl_cfg.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12.5px; font-weight: 600;")
+        lbl_cfg.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 600;")
         gc_v.addWidget(lbl_cfg)
 
         self.combo_config = QComboBox()
@@ -394,7 +394,7 @@ class GamesView(QWidget):
         sens_row.setSpacing(8)
         lbl_s = QLabel("Sensibilidad")
         self._lbl_sens_label = lbl_s
-        lbl_s.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
+        lbl_s.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
         sens_row.addWidget(lbl_s)
 
         self.slider_sens = QSlider(Qt.Horizontal)
@@ -565,14 +565,14 @@ class GamesView(QWidget):
         )
         self.lbl_side_status.setStyleSheet(tag_stylesheet("ok"))
         self.lbl_side_score.setStyleSheet(tag_stylesheet("mu"))
-        self.lbl_side_desc.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12.5px;")
+        self.lbl_side_desc.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12.5px;")
         self.lbl_side_inputs.setStyleSheet(
             f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 600;"
         )
         self._lbl_cfg_label.setStyleSheet(
-            f"color: {COLORS['text_muted']}; font-size: 12.5px; font-weight: 600;"
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 600;"
         )
-        self._lbl_sens_label.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
+        self._lbl_sens_label.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
         self.lbl_sens_val.setStyleSheet(
             f"color: {COLORS['accent']}; font-weight: 700; font-size: 12px;"
         )
@@ -683,22 +683,72 @@ class GamesView(QWidget):
                 if has_gen
                 else f"{full_name} — Configuración General pendiente"
             )
+        self._style_console_bar()
 
-    def _style_controller_diagram(self) -> None:
-        """Aplica `COLORS['bg_surface']` a los cuadros de distribución del control respetando tema claro/oscuro."""
-        self.controller_diagram.setObjectName("controllerDiagramHost")
-        box_frame_css = (
-            f"QFrame[ctrlBox='true'] {{ background-color: {COLORS['bg_surface']}; "
-            f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
+    def _style_console_bar(self) -> None:
+        """Aplica colores del tema activo a la barra superior de consolas sin fondos negros fijos."""
+        obj_name = self.console_bar.objectName() or "movaConsoleQuickBar"
+        self.console_bar.setObjectName(obj_name)
+        self.console_bar.setStyleSheet(
+            f"QFrame#{obj_name}, QWidget#{obj_name} {{ "
+            f"background-color: {COLORS['bg_surface']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 14px; }}"
         )
-        box_btn_css = (
-            f"QPushButton {{ background-color: {COLORS['bg_surface']}; "
+        for frame in self.console_bar.findChildren(QFrame):
+            if isinstance(frame, QLabel):
+                continue
+            frame.setStyleSheet("background: transparent; border: none;")
+        for lbl in self.console_bar.findChildren(QLabel):
+            lbl.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; background: transparent; border: none;"
+            )
+        active_css = (
+            f"QPushButton {{ background-color: {COLORS['accent']}; "
+            f"color: {COLORS['text_on_accent']}; border: 1px solid {COLORS['accent']}; "
+            "border-radius: 10px; padding: 6px 14px; font-size: 13px; font-weight: 700; min-height: 22px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
+            f"border-color: {COLORS['accent_hover']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
+        )
+        idle_css = (
+            f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
             f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; "
-            "border-radius: 10px; padding: 6px 10px; font-weight: 600; } "
-            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; "
+            "border-radius: 10px; padding: 6px 14px; font-size: 13px; font-weight: 600; min-height: 22px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
             f"border-color: {COLORS['accent']}; }} "
             f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
         )
+        for btn in self.console_bar.findChildren(QPushButton):
+            cid = self._infer_console_id_from_pill(btn)
+            is_active = (cid == "prototipo") if cid is not None else btn.isChecked()
+            btn.setStyleSheet(active_css if is_active else idle_css)
+
+    def _style_controller_diagram(self) -> None:
+        """Aplica `COLORS['bg_surface']` / `COLORS['bg_elevated']` y textos legibles al diagrama del control."""
+        obj_name = self.controller_diagram.objectName() or "controllerDiagramHost"
+        self.controller_diagram.setObjectName(obj_name)
+        self.controller_diagram.setStyleSheet(
+            f"QFrame#{obj_name}, QWidget#{obj_name} {{ "
+            f"background-color: {COLORS['bg_surface']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 14px; }}"
+        )
+        box_frame_css = (
+            f"QFrame[ctrlBox='true'] {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
+        )
+        box_btn_css = (
+            f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
+            f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; "
+            "border-radius: 10px; padding: 6px 10px; font-weight: 600; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
+            f"border-color: {COLORS['accent']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        for w in self.controller_diagram.findChildren(QWidget):
+            if type(w) is QWidget and w.styleSheet():
+                low = w.styleSheet().lower()
+                if "#" in low or "rgb" in low:
+                    w.setStyleSheet("background: transparent; border: none;")
         for frame in self.controller_diagram.findChildren(QFrame):
             if isinstance(frame, QLabel):
                 continue
@@ -709,6 +759,45 @@ class GamesView(QWidget):
             frame.setStyleSheet(box_frame_css)
         for btn in self.controller_diagram.findChildren(QPushButton):
             btn.setStyleSheet(box_btn_css)
+        for lbl in self.controller_diagram.findChildren(QLabel):
+            txt_low = lbl.text().strip().lower()
+            diag_role = lbl.property("_mova_diag_role")
+            if "distribución del control" in txt_low or diag_role == "title":
+                diag_role = "title"
+            elif diag_role is None:
+                prop_role = str(lbl.property("role") or "").lower()
+                css_low = lbl.styleSheet().lower()
+                if prop_role in ("section", "title", "hero"):
+                    diag_role = "title"
+                elif prop_role in ("muted", "subtitle"):
+                    diag_role = "muted"
+                elif any(k in css_low for k in ("font-weight: 700", "font-weight: 800", "font-weight: bold")):
+                    diag_role = "bold"
+                elif lbl.parentWidget() is self.controller_diagram:
+                    diag_role = "muted"
+                else:
+                    diag_role = "body"
+            lbl.setProperty("_mova_diag_role", diag_role)
+            if diag_role == "title":
+                lbl.setStyleSheet(
+                    f"color: {COLORS['text_primary']}; font-size: 15px; font-weight: 700; "
+                    "background: transparent; border: none;"
+                )
+            elif diag_role == "bold":
+                lbl.setStyleSheet(
+                    f"color: {COLORS['text_primary']}; font-size: 13px; font-weight: 700; "
+                    "background: transparent; border: none;"
+                )
+            elif diag_role == "muted":
+                lbl.setStyleSheet(
+                    f"color: {COLORS['text_secondary']}; font-size: 12px; font-weight: 500; "
+                    "background: transparent; border: none;"
+                )
+            else:
+                lbl.setStyleSheet(
+                    f"color: {COLORS['text_primary']}; font-size: 12.5px; font-weight: 600; "
+                    "background: transparent; border: none;"
+                )
 
     def _toggle_avatar_guide(self, checked: Optional[bool] = None) -> None:
         now_open = (not self._avatar_guide_expanded) if checked is None else bool(checked)
