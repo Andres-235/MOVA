@@ -293,10 +293,10 @@ class _HomeConsoleCard(QFrame):
 
         bv.addStretch(1)
 
-        # Fila de acciones: botón principal «Ver juegos» + botón secundario «Ver control»
-        actions_row = QHBoxLayout()
-        actions_row.setContentsMargins(0, 2, 0, 0)
-        actions_row.setSpacing(8)
+        # Jerarquía de acciones: único botón principal «Ver juegos» + enlace accesible «Ver control»
+        actions_col = QVBoxLayout()
+        actions_col.setContentsMargins(0, 2, 0, 0)
+        actions_col.setSpacing(2)
 
         self.btn_view_games = QPushButton("Ver juegos", body)
         self.btn_view_games.setCursor(Qt.PointingHandCursor)
@@ -304,9 +304,10 @@ class _HomeConsoleCard(QFrame):
         self.btn_view_games.setMinimumHeight(44)
         self.btn_view_games.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_view_games.clicked.connect(lambda: self.clicked.emit(self.console_id))
-        actions_row.addWidget(self.btn_view_games, stretch=1)
+        actions_col.addWidget(self.btn_view_games)
 
         self.btn_view_control = QPushButton("Ver control", body)
+        self.btn_view_control.setProperty("variant", "link")
         self.btn_view_control.setCursor(Qt.PointingHandCursor)
         self.btn_view_control.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_view_control.setMinimumHeight(44)
@@ -314,8 +315,8 @@ class _HomeConsoleCard(QFrame):
         self.btn_view_control.clicked.connect(
             lambda: self.inspect_control_requested.emit(self.console_id)
         )
-        actions_row.addWidget(self.btn_view_control, stretch=1)
-        bv.addLayout(actions_row)
+        actions_col.addWidget(self.btn_view_control)
+        bv.addLayout(actions_col)
 
         lay.addWidget(body, stretch=1)
         self._refresh_labels()
@@ -396,13 +397,14 @@ class _HomeConsoleCard(QFrame):
             f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
         )
         self.btn_view_control.setStyleSheet(
-            f"QPushButton {{ background-color: transparent; "
-            f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border_strong']}; "
-            "border-radius: 10px; padding: 8px 10px; font-size: 13px; font-weight: 600; "
-            "min-height: 44px; } "
-            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; "
-            f"border-color: {COLORS['accent']}; color: {COLORS['text_primary']}; }} "
-            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+            "QPushButton { background-color: transparent; "
+            f"color: {COLORS['accent']}; border: 2px solid transparent; "
+            "border-radius: 10px; padding: 6px 10px; font-size: 13.5px; font-weight: 600; "
+            "min-height: 44px; text-align: center; } "
+            f"QPushButton:hover {{ color: {COLORS['accent_hover']}; "
+            "text-decoration: underline; background-color: transparent; border-color: transparent; } "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; "
+            "background-color: transparent; }}"
         )
         self._apply_status_style()
 
@@ -458,6 +460,7 @@ class HomeView(QWidget):
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         self._scroll = scroll
         content = QWidget(scroll)
         self._content = content
@@ -531,6 +534,8 @@ class HomeView(QWidget):
         # Cabecera «Mis consolas»
         lbl_hero = QLabel("Mis consolas", container)
         lbl_hero.setProperty("role", "hero")
+        lbl_hero.setContentsMargins(0, 0, 0, 0)
+        lbl_hero.setIndent(0)
         cv.addWidget(lbl_hero)
 
         lbl_sub = QLabel("Elige una consola para explorar sus juegos.", container)
@@ -593,25 +598,25 @@ class HomeView(QWidget):
         p_txt.addWidget(self.lbl_proto_sub)
         pv.addLayout(p_txt, stretch=1)
 
-        self.btn_proto_games = QPushButton("Ver juegos", self.proto_card)
-        self.btn_proto_games.setCursor(Qt.PointingHandCursor)
-        self.btn_proto_games.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.btn_proto_games.setMinimumHeight(44)
-        self.btn_proto_games.setMinimumWidth(118)
-        self.btn_proto_games.clicked.connect(
-            lambda: self.open_console_requested.emit("prototipo")
-        )
-        pv.addWidget(self.btn_proto_games, alignment=Qt.AlignVCenter)
-
         self.btn_proto_control = QPushButton("Ver control", self.proto_card)
+        self.btn_proto_control.setProperty("variant", "link")
         self.btn_proto_control.setCursor(Qt.PointingHandCursor)
         self.btn_proto_control.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_proto_control.setMinimumHeight(44)
-        self.btn_proto_control.setMinimumWidth(118)
         self.btn_proto_control.clicked.connect(
             lambda: self._on_inspect_control_clicked("prototipo")
         )
         pv.addWidget(self.btn_proto_control, alignment=Qt.AlignVCenter)
+
+        self.btn_proto_games = QPushButton("Ver juegos", self.proto_card)
+        self.btn_proto_games.setCursor(Qt.PointingHandCursor)
+        self.btn_proto_games.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.btn_proto_games.setMinimumHeight(44)
+        self.btn_proto_games.setMinimumWidth(124)
+        self.btn_proto_games.clicked.connect(
+            lambda: self.open_console_requested.emit("prototipo")
+        )
+        pv.addWidget(self.btn_proto_games, alignment=Qt.AlignVCenter)
         proto_row.addWidget(self.proto_card)
         proto_row.addStretch()
         cv.addLayout(proto_row)
@@ -631,7 +636,7 @@ class HomeView(QWidget):
 
         self._mini_host = QWidget(container)
         self._mini_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self._mini_flow = FlowCardLayout(self._mini_host, h_spacing=12, v_spacing=12)
+        self._mini_flow = FlowCardLayout(self._mini_host, h_spacing=14, v_spacing=14)
         for desc in MINIGAME_CATALOG:
             card = GameLibraryCard(
                 console_id="prototipo",
@@ -723,13 +728,14 @@ class HomeView(QWidget):
             f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
         )
         self.btn_proto_control.setStyleSheet(
-            f"QPushButton {{ background-color: transparent; "
-            f"color: {COLORS['text_primary']}; border: 1px solid {COLORS['border_strong']}; "
-            "border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 600; "
+            "QPushButton { background-color: transparent; "
+            f"color: {COLORS['accent']}; border: 2px solid transparent; "
+            "border-radius: 10px; padding: 6px 12px; font-size: 13.5px; font-weight: 600; "
             "min-height: 44px; } "
-            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; "
-            f"border-color: {COLORS['accent']}; color: {COLORS['text_primary']}; }} "
-            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+            f"QPushButton:hover {{ color: {COLORS['accent_hover']}; "
+            "text-decoration: underline; background-color: transparent; border-color: transparent; } "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; "
+            "background-color: transparent; }}"
         )
 
     def apply_theme(self) -> None:

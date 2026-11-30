@@ -35,8 +35,10 @@ from ui.theme.layout import (
     tag_stylesheet,
 )
 
-# Ancho uniforme de tarjeta en modo cuadrícula fluida
-CARD_GRID_WIDTH: int = 340
+# Rango flexible de ancho de tarjeta en modo cuadrícula fluida (reparte la fila sin huecos)
+CARD_GRID_MIN_WIDTH: int = 340
+CARD_GRID_MAX_WIDTH: int = 440
+CARD_GRID_WIDTH: int = CARD_GRID_MIN_WIDTH
 
 # Mapa base de colores identificativos fijos por consola (el tono efectivo se adapta a Claro/Oscuro vía layout.py)
 CONSOLE_FIXED_COLORS: dict[str, str] = {
@@ -64,17 +66,21 @@ def hex_to_rgba(hex_color: str, alpha: float) -> str:
 
 
 class FlowCardLayout(QLayout):
-    """Layout fluido que acomoda tarjetas de ancho fijo (~340 px) según el ancho disponible."""
+    """Layout fluido con columnas flexibles (`340–440 px`) que reparten el ancho total sin huecos."""
 
     def __init__(
         self,
         parent: Optional[QWidget] = None,
         *,
-        h_spacing: int = 12,
-        v_spacing: int = 12,
+        min_card_width: int = CARD_GRID_MIN_WIDTH,
+        max_card_width: int = CARD_GRID_MAX_WIDTH,
+        h_spacing: int = 14,
+        v_spacing: int = 14,
     ) -> None:
         super().__init__(parent)
         self._items: list[QLayoutItem] = []
+        self._min_card_width = max(200, int(min_card_width))
+        self._max_card_width = max(self._min_card_width, int(max_card_width))
         self._h_spacing = int(h_spacing)
         self._v_spacing = int(v_spacing)
         self.setContentsMargins(0, 0, 0, 0)
@@ -131,26 +137,44 @@ class FlowCardLayout(QLayout):
             max_h + margins.top() + margins.bottom(),
         )
 
+    def _compute_column_widths(self, avail_w: int) -> list[int]:
+        avail = max(1, avail_w)
+        cols = max(1, (avail + self._h_spacing) // (self._min_card_width + self._h_spacing))
+        total_spacing = self._h_spacing * (cols - 1)
+        exact_w = (avail - total_spacing) // cols
+        remainder = (avail - total_spacing) - exact_w * cols
+        if exact_w > self._max_card_width:
+            return [self._max_card_width] * cols
+        if exact_w < self._min_card_width:
+            return [avail]
+        return [
+            min(self._max_card_width, exact_w + (1 if c < remainder else 0))
+            for c in range(cols)
+        ]
+
     def _do_layout(self, rect: QRect, *, test_only: bool) -> int:
         margins = self.contentsMargins()
         effective = rect.adjusted(
             margins.left(), margins.top(), -margins.right(), -margins.bottom()
         )
-        x = effective.x()
+        col_widths = self._compute_column_widths(effective.width())
+        cols = len(col_widths)
+        col_offsets: list[int] = []
+        cursor_x = effective.x()
+        for cw in col_widths:
+            col_offsets.append(cursor_x)
+            cursor_x += cw + self._h_spacing
+
+        col_idx = 0
         y = effective.y()
         line_height = 0
+        placed = 0
 
         for item in self._items:
             w = item.widget()
             if w is not None and w.isHidden():
                 continue
             sz = item.sizeHint()
-            if w is not None and w.minimumWidth() > 0:
-                item_w = max(sz.width(), w.minimumWidth())
-                if w.maximumWidth() < 16777215:
-                    item_w = min(item_w, w.maximumWidth())
-            else:
-                item_w = sz.width()
             if w is not None and w.minimumHeight() > 0:
                 item_h = max(sz.height(), w.minimumHeight())
                 if w.maximumHeight() < 16777215:
@@ -158,20 +182,25 @@ class FlowCardLayout(QLayout):
             else:
                 item_h = sz.height()
 
-            next_x = x + item_w + self._h_spacing
-            if x + item_w > effective.right() + 1 and line_height > 0:
-                x = effective.x()
-                y = y + line_height + self._v_spacing
-                next_x = x + item_w + self._h_spacing
-                line_height = 0
+            item_w = col_widths[col_idx]
+            x = col_offsets[col_idx]
 
             if not test_only:
                 item.setGeometry(QRect(QPoint(x, y), QSize(item_w, item_h)))
 
-            x = next_x
+            placed += 1
             line_height = max(line_height, item_h)
+            col_idx += 1
+            if col_idx >= cols:
+                col_idx = 0
+                y = y + line_height + self._v_spacing
+                line_height = 0
 
-        return y + line_height - rect.y() + margins.bottom()
+        if placed == 0:
+            return margins.top() + margins.bottom()
+        if line_height > 0:
+            return y + line_height - rect.y() + margins.bottom()
+        return y - self._v_spacing - rect.y() + margins.bottom()
 
 
 def parse_activity_timestamp(value: object) -> Optional[float]:
@@ -430,8 +459,9 @@ class GameLibraryCard(QFrame):
             self.setMinimumHeight(86)
             self.setMaximumHeight(98)
         else:
-            self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-            self.setFixedWidth(CARD_GRID_WIDTH)
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            self.setMinimumWidth(CARD_GRID_MIN_WIDTH)
+            self.setMaximumWidth(CARD_GRID_MAX_WIDTH)
             self.setMinimumHeight(130)
             self.setMaximumHeight(138)
 
@@ -585,26 +615,18 @@ class GameLibraryCard(QFrame):
         self._apply_favorite_style()
 
     def _apply_favorite_style(self) -> None:
-        if self._is_favorite:
-            self.btn_favorite.setStyleSheet(
-                f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
-                f"color: {COLORS['danger']}; border: 1px solid {COLORS['border']}; "
-                "border-radius: 10px; font-size: 18px; font-weight: 700; padding: 0px; "
-                "min-width: 44px; min-height: 44px; } "
-                f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
-                f"border-color: {COLORS['danger']}; }} "
-                f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
-            )
-        else:
-            self.btn_favorite.setStyleSheet(
-                "QPushButton { background-color: transparent; "
-                f"color: {COLORS['text_muted']}; border: 1px solid transparent; "
-                "border-radius: 10px; font-size: 18px; font-weight: 700; padding: 0px; "
-                "min-width: 44px; min-height: 44px; } "
-                f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; "
-                f"color: {COLORS['text_primary']}; border-color: {COLORS['border']}; }} "
-                f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
-            )
+        icon_color = COLORS["danger"] if self._is_favorite else COLORS["text_muted"]
+        hover_color = COLORS["danger"] if self._is_favorite else COLORS["text_primary"]
+        hover_border = COLORS["danger"] if self._is_favorite else COLORS["border_strong"]
+        self.btn_favorite.setStyleSheet(
+            f"QPushButton {{ background-color: {COLORS['bg_elevated']}; "
+            f"color: {icon_color}; border: 1px solid {COLORS['border']}; "
+            "border-radius: 10px; font-size: 18px; font-weight: 700; padding: 0px; "
+            "min-width: 44px; min-height: 44px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
+            f"color: {hover_color}; border-color: {hover_border}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
 
     def apply_theme(self) -> None:
         self._console_color = get_console_color(self.console_id)
@@ -681,7 +703,7 @@ class LibraryView(QWidget):
         self._console_jump_btns: dict[str, QPushButton] = {}
         self._status_filter_btns: dict[str, QPushButton] = {}
         self._view_mode_btns: dict[str, QPushButton] = {}
-        self._selected_console: str = "prototipo"
+        self._selected_console: str = "all"
         self._status_filter: str = "all"   # "all" | "ok" | "no"
         self._view_mode: str = "grid"      # "grid" | "list"
         self._section_bars: list[tuple[QFrame, str]] = []
@@ -696,6 +718,7 @@ class LibraryView(QWidget):
 
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         self._content = QWidget(self.scroll)
         root = QVBoxLayout(self._content)
         root.setContentsMargins(
@@ -721,25 +744,31 @@ class LibraryView(QWidget):
 
         lbl_h = QLabel("Biblioteca", container)
         lbl_h.setProperty("role", "hero")
+        lbl_h.setContentsMargins(0, 0, 0, 0)
+        lbl_h.setIndent(0)
         cv.addWidget(lbl_h)
 
         lbl_sub = QLabel(
-            "Juegos jugables de todas las consolas, separados por plataforma.", container
+            "Juegos de todas las consolas, separados por plataforma.", container
         )
         lbl_sub.setProperty("role", "subtitle")
         cv.addWidget(lbl_sub)
 
-        # Pestañas de salto rápido por consola (sin puntos decorativos)
+        # Pestañas de filtro por consola («Todas» activa por defecto)
         jump_row = QHBoxLayout()
         jump_row.setContentsMargins(0, 0, 0, 0)
         jump_row.setSpacing(8)
-        for cid in ("prototipo", "atari2600", "nes", "snes", "genesis"):
-            btn = QPushButton(CONSOLE_DISPLAY_TITLES[cid], container)
+        console_tabs = [
+            ("all", "Todas"),
+            *((cid, CONSOLE_DISPLAY_TITLES[cid]) for cid in ("prototipo", "atari2600", "nes", "snes", "genesis")),
+        ]
+        for cid, tab_label in console_tabs:
+            btn = QPushButton(tab_label, container)
             btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             btn.setMinimumHeight(36)
-            btn.clicked.connect(lambda _chk, c=cid: self._scroll_to_console(c))
+            btn.clicked.connect(lambda _chk, c=cid: self._select_console_filter(c))
             self._console_jump_btns[cid] = btn
             jump_row.addWidget(btn)
         jump_row.addStretch(1)
@@ -918,12 +947,18 @@ class LibraryView(QWidget):
         }
         self.refresh()
 
-    def _scroll_to_console(self, console_id: str) -> None:
+    def _select_console_filter(self, console_id: str) -> None:
+        if console_id not in self._console_jump_btns:
+            return
         self._selected_console = console_id
         self._apply_controls_styles()
-        w = self._section_widgets.get(console_id)
-        if w is not None:
-            self.scroll.ensureWidgetVisible(w, 0, 40)
+        self.refresh()
+        sb = self.scroll.verticalScrollBar()
+        if sb is not None:
+            sb.setValue(0)
+
+    def _scroll_to_console(self, console_id: str) -> None:
+        self._select_console_filter(console_id)
 
     def _on_fav_clicked(self, console_id: str, game_id: str) -> None:
         self.favorite_toggled.emit(console_id, game_id)
@@ -948,7 +983,14 @@ class LibraryView(QWidget):
         )
         total_visible = 0
 
-        for cid in ("prototipo", "atari2600", "nes", "snes", "genesis"):
+        all_consoles = ("prototipo", "atari2600", "nes", "snes", "genesis")
+        consoles_to_render = (
+            all_consoles
+            if self._selected_console == "all"
+            else (self._selected_console,)
+        )
+
+        for cid in consoles_to_render:
             # (game_id, title, status_label, status_kind, playable)
             items: list[tuple[str, str, str, str, bool]] = []
             if cid == "prototipo":
@@ -1008,7 +1050,7 @@ class LibraryView(QWidget):
 
             ok_n = sum(1 for _, _, _, k, _ in filtered if k == "ok")
             badge_kind = "ok" if ok_n else "no"
-            badge = QLabel(f"{ok_n}/{len(filtered)} listos", sec)
+            badge = QLabel(f"{ok_n}/{len(filtered)} probados", sec)
             badge.setStyleSheet(tag_stylesheet(badge_kind))
             self._section_badges.append((badge, badge_kind))
             hdr.addWidget(badge)
@@ -1049,7 +1091,13 @@ class LibraryView(QWidget):
             else:
                 flow_host = QWidget(sec)
                 flow_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-                flow = FlowCardLayout(flow_host, h_spacing=12, v_spacing=12)
+                flow = FlowCardLayout(
+                    flow_host,
+                    min_card_width=CARD_GRID_MIN_WIDTH,
+                    max_card_width=CARD_GRID_MAX_WIDTH,
+                    h_spacing=14,
+                    v_spacing=14,
+                )
                 for gid, gtitle, slabel, skind, playable in filtered:
                     is_fav = (
                         self._library.is_favorite(cid, gid) if self._library is not None else False

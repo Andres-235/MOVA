@@ -66,6 +66,7 @@ class FavoritesView(QWidget):
 
         self._scroll = QScrollArea(self)
         self._scroll.setWidgetResizable(True)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         self._content = QWidget(self._scroll)
         root = QVBoxLayout(self._content)
         root.setContentsMargins(
@@ -91,6 +92,8 @@ class FavoritesView(QWidget):
 
         lbl_h = QLabel("Favoritos", container)
         lbl_h.setProperty("role", "hero")
+        lbl_h.setContentsMargins(0, 0, 0, 0)
+        lbl_h.setIndent(0)
         cv.addWidget(lbl_h)
 
         lbl_sub = QLabel(
@@ -112,7 +115,7 @@ class FavoritesView(QWidget):
 
         self._continue_host = QWidget(self._continue_section)
         self._continue_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self._continue_flow = FlowCardLayout(self._continue_host, h_spacing=12, v_spacing=12)
+        self._continue_flow = FlowCardLayout(self._continue_host, h_spacing=14, v_spacing=14)
         cs_lay.addWidget(self._continue_host)
 
         self._continue_section.hide()
@@ -151,7 +154,7 @@ class FavoritesView(QWidget):
 
         self._grid_host = QWidget(container)
         self._grid_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self._grid = FlowCardLayout(self._grid_host, h_spacing=12, v_spacing=12)
+        self._grid = FlowCardLayout(self._grid_host, h_spacing=14, v_spacing=14)
         cv.addWidget(self._grid_host)
 
         # 3. Estado vacío con texto guía y botón para explorar Biblioteca
