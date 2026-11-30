@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -72,6 +73,7 @@ class GameCanvasWidget(QWidget):
 
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMinimumSize(640, 480)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
         self._timer = QTimer(self)
         self._timer.setInterval(16)  # ~60 fps
@@ -201,8 +203,10 @@ class GameHostWindow(QMainWindow):
         self.last_gesture_counts: dict[str, int] = {}
 
         self.setWindowTitle(f"MOVA — {game.title}")
-        self.resize(820, 620)
-        self.setStyleSheet("QMainWindow { background-color: #0d0f14; color: #eef0f5; }")
+        self.resize(1280, 820)
+        self.setMinimumSize(720, 560)
+        self.setWindowState(self.windowState() | Qt.WindowMaximized)
+        self.setStyleSheet("QMainWindow { background-color: #0F1117; color: #eef0f5; }")
 
         central = QWidget(self)
         root = QVBoxLayout(central)

@@ -617,6 +617,7 @@ class MainWindow(QMainWindow):
         self._sidebar_auto_collapsed: bool = False
         self._sidebar_state_before_auto_collapse: Optional[bool] = None
         self._was_maximized_before_game: bool = False
+        self._minimized_for_game: bool = False
         self._launching_game: bool = False
 
         self._retroarch_poll_timer = QTimer(self)
@@ -1006,17 +1007,38 @@ class MainWindow(QMainWindow):
     def open_login_dialog(
         self, allow_cancel: bool = True, *, detached: bool = False
     ) -> Optional[UserRecord]:
-        """Abre el diálogo modal de Inicio de Sesión / Crear cuenta / Acceso Invitado."""
+        """Abre el diálogo modal de Inicio de Sesión / Crear cuenta / Acceso Invitado.
+
+        En el flujo de «Cambiar cuenta» (`detached=False`), oculta temporalmente la ventana
+        principal mientras está abierto `LoginDialog` y la restaura maximizada al confirmar
+        (o en su estado anterior al cancelar).
+        """
+        was_visible = self.isVisible()
+        was_maximized = self.isMaximized()
+        hide_temporarily = (not detached) and was_visible
+        if hide_temporarily:
+            self.hide()
+
         dlg = LoginDialog(
             repository=self.repository,
             current_user=None if detached else self._active_user,
             allow_cancel=allow_cancel,
-            parent=None if detached else self,
+            parent=None if (detached or hide_temporarily) else self,
         )
-        if dlg.exec() == LoginDialog.Accepted and dlg.authenticated_user is not None:
-            self.switch_to_user(dlg.authenticated_user)
-            return dlg.authenticated_user
-        return None
+        accepted_user: Optional[UserRecord] = None
+        try:
+            if dlg.exec() == LoginDialog.Accepted and dlg.authenticated_user is not None:
+                self.switch_to_user(dlg.authenticated_user)
+                accepted_user = dlg.authenticated_user
+        finally:
+            if hide_temporarily:
+                if accepted_user is not None or was_maximized:
+                    self.showMaximized()
+                else:
+                    self.show()
+                self.raise_()
+                self.activateWindow()
+        return accepted_user
 
     def _stop_all_active_sessions_for_logout(self) -> None:
         """Detiene monitores, calibración, partidas y emulador antes de cerrar sesión."""
@@ -1350,14 +1372,27 @@ class MainWindow(QMainWindow):
         if not self.sidebar.is_collapsed:
             self.sidebar.set_collapsed(True, animate=False)
 
+    def _minimize_for_gameplay(self) -> None:
+        """Minimiza la ventana principal durante la partida para no estorbar detrás del juego."""
+        if self.isVisible() and not self.isMinimized():
+            self._minimized_for_game = True
+            self.showMinimized()
+
     def _restore_window_maximized_if_needed(self) -> None:
         """Restaura el estado maximizado si la ventana estaba maximizada antes de iniciar."""
-        if not self._was_maximized_before_game:
+        was_minimized = self._minimized_for_game or self.isMinimized()
+        self._minimized_for_game = False
+        if not self.isVisible() and not was_minimized:
+            if self._was_maximized_before_game:
+                self.setWindowState(self.windowState() | Qt.WindowMaximized)
             return
-        if self.isVisible():
+        if self._was_maximized_before_game or self.isMaximized():
             self.showMaximized()
-        else:
-            self.setWindowState(self.windowState() | Qt.WindowMaximized)
+        elif was_minimized:
+            self.showNormal()
+        if was_minimized:
+            self.raise_()
+            self.activateWindow()
 
     def _restore_sidebar_after_session(self, *, force: bool = False) -> None:
         """Restaura el estado previo de la barra lateral y la ventana maximizada al salir."""
@@ -2435,9 +2470,12 @@ class MainWindow(QMainWindow):
                 else:
                     self.vision.enter_standby()
 
-            host.show()
+            self._minimize_for_gameplay()
+            host.showMaximized()
             host.raise_()
             host.activateWindow()
+            if self._minigame_with_gestures and self.overlay.isVisible():
+                self.overlay.raise_()
         except Exception:
             self._active_game_window = None
             self._launching_game = False
@@ -2753,6 +2791,9 @@ class MainWindow(QMainWindow):
                 True, has_focus=launch_st.has_focus, title=self._retroarch_session_title
             )
             self._retroarch_poll_timer.start()
+            self._minimize_for_gameplay()
+            if self._retroarch_session_with_gestures and self.overlay.isVisible():
+                self.overlay.raise_()
         finally:
             self._launching_game = False
 
@@ -2903,6 +2944,13 @@ class MainWindow(QMainWindow):
                 profile_name=prof_name,
             )
         self.home_view.refresh_continue_playing()
+        if self.isVisible() or self.isMinimized():
+            if self._was_maximized_before_game or self.isMaximized():
+                self.showMaximized()
+            else:
+                self.showNormal()
+            self.raise_()
+            self.activateWindow()
 
         if mode == "gestos" and self._active_temp_session is not None:
             self._finalize_temporary_session()

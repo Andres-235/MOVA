@@ -25,9 +25,12 @@
         "played_at": "2026-11-27T06:32:38.013967-05:00"
       },
       "pong": {
-        "best_score": 30,
+        "best_score": 50,
         "sessions_gestos": 3,
-        "sessions_sin_gestos": 1
+        "sessions_sin_gestos": 2,
+        "duration_s": 87.49,
+        "gesture_counts": {},
+        "played_at": "2026-11-28T22:21:39.477088-05:00"
       },
       "tictactoe": {
         "best_score": 1100,
@@ -37,7 +40,10 @@
       "retroarch_atari2600_sheepitup_ntsc": {
         "best_score": 0,
         "sessions_gestos": 4,
-        "sessions_sin_gestos": 2
+        "sessions_sin_gestos": 5,
+        "duration_s": 129.43,
+        "gesture_counts": {},
+        "played_at": "2026-11-28T22:24:36.972940-05:00"
       }
     },
     "config2": {
@@ -89,11 +95,11 @@
   },
   "last_played": {
     "default": {
-      "game_id": "sokoban",
-      "title": "Sokoban",
-      "console_id": "prototipo",
-      "profile_name": "config5",
-      "timestamp": "2026-11-27T06:32:38.053093-05:00"
+      "game_id": "rom:sheepitup_ntsc",
+      "title": "Sheepitup (NTSC)",
+      "console_id": "atari2600",
+      "profile_name": "Configuración General",
+      "timestamp": "2026-11-28T22:24:37.007789-05:00"
     }
   },
   "history": [
@@ -110,6 +116,42 @@
         "Bajar mirada": 1
       },
       "played_at": "2026-11-27T06:32:38.013967-05:00"
+    },
+    {
+      "profile_name": "default",
+      "game_key": "pong",
+      "score": 50,
+      "mode": "sin_gestos",
+      "gesture_counts": {},
+      "played_at": "2026-11-28T22:21:39.477088-05:00",
+      "duration_s": 87.49
+    },
+    {
+      "profile_name": "default",
+      "game_key": "retroarch_atari2600_sheepitup_ntsc",
+      "score": 0,
+      "mode": "sin_gestos",
+      "gesture_counts": {},
+      "played_at": "2026-11-28T22:24:01.994854-05:00",
+      "duration_s": 107.42
+    },
+    {
+      "profile_name": "default",
+      "game_key": "retroarch_atari2600_sheepitup_ntsc",
+      "score": 0,
+      "mode": "sin_gestos",
+      "gesture_counts": {},
+      "played_at": "2026-11-28T22:24:27.718428-05:00",
+      "duration_s": 18.42
+    },
+    {
+      "profile_name": "default",
+      "game_key": "retroarch_atari2600_sheepitup_ntsc",
+      "score": 0,
+      "mode": "sin_gestos",
+      "gesture_counts": {},
+      "played_at": "2026-11-28T22:24:36.972940-05:00",
+      "duration_s": 3.59
     }
   ]
 }

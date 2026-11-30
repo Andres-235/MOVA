@@ -103,9 +103,10 @@ _NON_KEYBOARD_SUFFIXES: tuple[str, ...] = ("_axis", "_btn", "_mbtn")
 # Orden canónico de las 4 consolas objetivo (R3.1)
 RETRO_CONSOLE_IDS: tuple[str, ...] = ("atari2600", "nes", "snes", "genesis")
 
-# Tamaño de ventana amplio y relación 4:3 core-provided por defecto en RetroArch
+# Pantalla completa sin bordes (permite FloatingCameraOverlay encima) y relación 4:3 por defecto
 DEFAULT_RETROARCH_VIDEO_SETTINGS: dict[str, str] = {
-    "video_fullscreen": "false",
+    "video_fullscreen": "true",
+    "video_windowed_fullscreen": "true",
     "video_window_save_positions": "true",
     "video_windowed_position_width": "1152",
     "video_windowed_position_height": "864",
