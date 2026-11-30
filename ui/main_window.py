@@ -683,6 +683,7 @@ class MainWindow(QMainWindow):
         self._active_temp_session: Optional[tuple[CalibrationProfile, str, str, str]] = None
         self._sidebar_auto_collapsed: bool = False
         self._sidebar_state_before_auto_collapse: Optional[bool] = None
+        self._suppress_sidebar_persist: bool = False
         self._was_maximized_before_game: bool = False
         self._minimized_for_game: bool = False
         self._launching_game: bool = False
@@ -724,6 +725,14 @@ class MainWindow(QMainWindow):
         self.sidebar.nav_requested.connect(self._navigate)
         self.sidebar.profile_requested.connect(lambda: self.open_login_dialog(allow_cancel=True))
         self.sidebar.logout_requested.connect(lambda: self.logout_current_user(confirm=True, prompt_login=True))
+        self.sidebar.collapsed_changed.connect(self._on_sidebar_collapsed_changed)
+        saved_sidebar_collapsed = self._load_sidebar_collapsed_setting()
+        if saved_sidebar_collapsed:
+            self._suppress_sidebar_persist = True
+            try:
+                self.sidebar.set_collapsed(True, animate=False)
+            finally:
+                self._suppress_sidebar_persist = False
         root.addWidget(self.sidebar)
 
         self.stack = QStackedWidget(central)
@@ -736,7 +745,11 @@ class MainWindow(QMainWindow):
             library=self.library,
             parent=self.stack,
         )
-        self.library_view = LibraryView(library=self.library, parent=self.stack)
+        self.library_view = LibraryView(
+            library=self.library,
+            score_store=self.score_store,
+            parent=self.stack,
+        )
         self.games_view = GamesView(
             score_store=self.score_store,
             library=self.library,
@@ -758,7 +771,11 @@ class MainWindow(QMainWindow):
             library=self.library,
             parent=self.stack,
         )
-        self.favorites_view = FavoritesView(library=self.library, parent=self.stack)
+        self.favorites_view = FavoritesView(
+            library=self.library,
+            score_store=self.score_store,
+            parent=self.stack,
+        )
         self.stats_view = StatsView(score_store=self.score_store, parent=self.stack)
         self.activations_view = ActivationsView(parent=self.stack, library=self.library)
         self.settings_view = SettingsView(parent=self.stack)
@@ -830,6 +847,7 @@ class MainWindow(QMainWindow):
 
         self.favorites_view.open_game_requested.connect(self._open_game_in_console)
         self.favorites_view.favorite_toggled.connect(self._on_favorite_toggled)
+        self.favorites_view.explore_library_requested.connect(lambda: self._navigate("library"))
 
         # Control cuadrado (Minijuegos)
         self.games_view.play_game_requested.connect(self._on_play_game_requested)
@@ -1036,12 +1054,12 @@ class MainWindow(QMainWindow):
     def _sync_all_views_library(self) -> None:
         aid = self._active_account.account_id
         self.home_view.set_library(self.library, account_id=aid)
-        self.library_view.set_library(self.library)
+        self.library_view.set_library(self.library, account_id=aid)
         self.games_view.set_library(self.library, account_id=aid)
         self.retroarch_view.set_library(self.library)
         self.calibration_view.set_calibrations_dir(self.calibrations_dir)
         self.profiles_view.set_library(self.library)
-        self.favorites_view.set_library(self.library)
+        self.favorites_view.set_library(self.library, account_id=aid)
         self.activations_view.set_library(self.library)
         self.stats_view.set_context(
             aid,
@@ -1447,7 +1465,11 @@ class MainWindow(QMainWindow):
             self._sidebar_state_before_auto_collapse = self.sidebar.is_collapsed
             self._sidebar_auto_collapsed = True
         if not self.sidebar.is_collapsed:
-            self.sidebar.set_collapsed(True, animate=False)
+            self._suppress_sidebar_persist = True
+            try:
+                self.sidebar.set_collapsed(True, animate=False)
+            finally:
+                self._suppress_sidebar_persist = False
 
     def _minimize_for_gameplay(self) -> None:
         """Minimiza la ventana principal durante la partida para no estorbar detrás del juego."""
@@ -1481,7 +1503,11 @@ class MainWindow(QMainWindow):
         self._sidebar_auto_collapsed = False
         self._sidebar_state_before_auto_collapse = None
         if prev is not None:
-            self.sidebar.set_collapsed(prev, animate=False)
+            self._suppress_sidebar_persist = True
+            try:
+                self.sidebar.set_collapsed(prev, animate=False)
+            finally:
+                self._suppress_sidebar_persist = False
         if not force:
             self._restore_window_maximized_if_needed()
 
@@ -3121,6 +3147,66 @@ class MainWindow(QMainWindow):
     # Tema de la aplicación (Claro / Oscuro / Automático del SO)
     # ------------------------------------------------------------------
 
+    def _load_sidebar_collapsed_setting(self) -> bool:
+        """Lee `sidebar_collapsed` desde `user_settings.json` con respaldo en la BD local.
+
+        Por defecto devuelve `False` (barra lateral expandida a 232 px).
+        """
+        try:
+            if self._user_settings_path.exists():
+                raw = json.loads(self._user_settings_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and "sidebar_collapsed" in raw:
+                    val = raw.get("sidebar_collapsed")
+                    if isinstance(val, bool):
+                        return val
+                    if isinstance(val, (int, float)):
+                        return bool(val)
+                    if isinstance(val, str):
+                        low = val.strip().lower()
+                        if low in ("1", "true", "yes"):
+                            return True
+                        if low in ("0", "false", "no"):
+                            return False
+        except Exception:
+            pass
+        try:
+            db_val = str(self.repository.get_app_setting("sidebar_collapsed", "") or "").strip().lower()
+            if db_val in ("1", "true"):
+                return True
+            if db_val in ("0", "false"):
+                return False
+        except Exception:
+            pass
+        return False
+
+    def _save_sidebar_collapsed_setting(self, collapsed: bool) -> None:
+        state = bool(collapsed)
+        try:
+            self._user_settings_path.parent.mkdir(parents=True, exist_ok=True)
+            data: dict[str, object] = {}
+            if self._user_settings_path.exists():
+                loaded = json.loads(self._user_settings_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            data["sidebar_collapsed"] = state
+            self._user_settings_path.write_text(
+                json.dumps(data, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        try:
+            self.repository.set_app_setting("sidebar_collapsed", "1" if state else "0")
+        except Exception:
+            pass
+
+    def _on_sidebar_collapsed_changed(self, collapsed: bool) -> None:
+        if self._suppress_sidebar_persist:
+            return
+        if self._sidebar_auto_collapsed:
+            self._sidebar_state_before_auto_collapse = bool(collapsed)
+        self._save_sidebar_collapsed_setting(bool(collapsed))
+
     def _load_theme_mode_setting(self) -> str:
         """Lee `theme_mode` desde `user_settings.json` con respaldo en la BD local."""
         try:
@@ -3190,6 +3276,8 @@ class MainWindow(QMainWindow):
         self.settings_view.set_theme_mode(mode)
         self.settings_view.apply_theme()
         self.home_view.apply_theme()
+        self.library_view.apply_theme()
+        self.favorites_view.apply_theme()
         self.games_view.apply_theme()
         self.retroarch_view.apply_theme()
         self.pretest_view.apply_theme()
