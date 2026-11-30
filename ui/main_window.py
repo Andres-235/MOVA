@@ -16,6 +16,7 @@ Coordina:
 from __future__ import annotations
 
 from datetime import datetime
+import json
 import os
 import time
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -94,11 +95,14 @@ from ui.theme.layout import (
     COLORS,
     LAYOUT,
     SVG_ICONS,
+    apply_app_theme,
     load_app_icon,
     render_svg_icon,
+    resolve_theme_mode,
     style_scroll_area,
 )
 from ui.vision_service import VisionService
+from ui.widgets.avatar_wireframe import AvatarWireframeWidget
 
 
 class _CollapsibleSidebarNav(QFrame):
@@ -148,16 +152,17 @@ class _CollapsibleSidebarNav(QFrame):
         self.nav_buttons: dict[str, QPushButton] = {}
         self._btn_meta: dict[str, tuple[str, str]] = {}  # key -> (label, icon_key)
         self._group_headers: list[QLabel] = []
+        self._dividers: list[QFrame] = []
         self._anim_group: Optional[QParallelAnimationGroup] = None
 
         self.setMinimumWidth(self.EXPANDED_WIDTH)
         self.setMaximumWidth(self.EXPANDED_WIDTH)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        self.setObjectName("_CollapsibleSidebarNav")
         self.setStyleSheet(
             f"QFrame#_CollapsibleSidebarNav {{ background-color: {COLORS['bg_surface']}; "
             f"border-right: 1px solid {COLORS['border']}; border-radius: 0px; }}"
         )
-        self.setObjectName("_CollapsibleSidebarNav")
 
         self._build_ui()
         self.set_active_nav("home")
@@ -204,7 +209,9 @@ class _CollapsibleSidebarNav(QFrame):
         self.btn_toggle_collapse.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_toggle_collapse.setCursor(Qt.PointingHandCursor)
         self.btn_toggle_collapse.setFixedSize(44, 44)
-        self.btn_toggle_collapse.setIcon(render_svg_icon(SVG_ICONS["menu_toggle"], "#9CA3AF", 20))
+        self.btn_toggle_collapse.setIcon(
+            render_svg_icon(SVG_ICONS["menu_toggle"], COLORS["text_muted"], 20)
+        )
         self.btn_toggle_collapse.setIconSize(QSize(20, 20))
         self.btn_toggle_collapse.setToolTip("Colapsar menú")
         self.btn_toggle_collapse.setStyleSheet(
@@ -217,12 +224,13 @@ class _CollapsibleSidebarNav(QFrame):
         brand_row.addWidget(self.btn_toggle_collapse, alignment=Qt.AlignVCenter)
         root.addLayout(brand_row)
 
-        # 3 bloques de navegación separados por líneas divisoras #2A2F3A y micro-encabezados
+        # 3 bloques de navegación separados por líneas divisoras y micro-encabezados
         for g_idx, (group_title, items) in enumerate(self._NAV_GROUPS):
             if g_idx > 0:
                 div = QFrame(self)
                 div.setFixedHeight(1)
                 div.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
+                self._dividers.append(div)
                 root.addSpacing(4)
                 root.addWidget(div)
                 root.addSpacing(4)
@@ -256,6 +264,7 @@ class _CollapsibleSidebarNav(QFrame):
         bottom_div = QFrame(self)
         bottom_div.setFixedHeight(1)
         bottom_div.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
+        self._dividers.append(bottom_div)
         root.addWidget(bottom_div)
         root.addSpacing(4)
 
@@ -326,7 +335,7 @@ class _CollapsibleSidebarNav(QFrame):
     def _open_user_popup_menu(self) -> None:
         menu = QMenu(self)
         act_switch = QAction(
-            render_svg_icon(SVG_ICONS["user"], "#E5E7EB", 18),
+            render_svg_icon(SVG_ICONS["user"], COLORS["text_primary"], 18),
             "Cambiar cuenta",
             menu,
         )
@@ -351,6 +360,57 @@ class _CollapsibleSidebarNav(QFrame):
         else:
             pos = self.btn_user_menu.mapToGlobal(QPoint(0, -menu_size.height() - 6))
         menu.exec(pos)
+
+    def apply_theme(self) -> None:
+        self.setStyleSheet(
+            f"QFrame#_CollapsibleSidebarNav {{ background-color: {COLORS['bg_surface']}; "
+            f"border-right: 1px solid {COLORS['border']}; border-radius: 0px; }}"
+        )
+        self._lbl_brand.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 19px; font-weight: 800; "
+            "letter-spacing: 0.8px; border: none; background: transparent;"
+        )
+        self.btn_toggle_collapse.setIcon(
+            render_svg_icon(SVG_ICONS["menu_toggle"], COLORS["text_muted"], 20)
+        )
+        self.btn_toggle_collapse.setStyleSheet(
+            "QPushButton { background-color: transparent; border: 2px solid transparent; "
+            "border-radius: 10px; padding: 0px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        for div in self._dividers:
+            div.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
+        for hdr_lbl in self._group_headers:
+            hdr_lbl.setStyleSheet(
+                f"color: {COLORS['text_muted']}; font-size: 11px; font-weight: 700; "
+                "letter-spacing: 1.0px; padding: 4px 10px 2px 10px; "
+                "border: none; background: transparent;"
+            )
+        self.btn_user_menu.setStyleSheet(
+            "QPushButton { background-color: transparent; border: 2px solid transparent; "
+            "border-radius: 11px; padding: 6px 8px; text-align: left; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_elevated']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        self._lbl_avatar.setStyleSheet(
+            f"background-color: {COLORS['accent_soft']}; color: {COLORS['accent']}; "
+            f"border: 1px solid {COLORS['accent']}; border-radius: 17px; "
+            "font-size: 14px; font-weight: 800;"
+        )
+        self._lbl_db_error_dot.setStyleSheet(
+            f"background-color: {COLORS['danger']}; border: 2px solid {COLORS['bg_surface']}; "
+            "border-radius: 5px;"
+        )
+        self._lbl_user_name.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 14px; font-weight: 700; "
+            "border: none; background: transparent;"
+        )
+        self._lbl_user_role.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 12px; "
+            "border: none; background: transparent;"
+        )
+        self._refresh_nav_styles()
 
     def toggle_collapsed(self) -> None:
         self.set_collapsed(not self._collapsed, animate=True)
@@ -418,7 +478,7 @@ class _CollapsibleSidebarNav(QFrame):
             label, icon_key = self._btn_meta[key]
             active = key == self._active_key
             btn.setChecked(active)
-            icon_color = COLORS["accent"] if active else "#9CA3AF"
+            icon_color = COLORS["accent"] if active else COLORS["text_muted"]
             btn.setIcon(render_svg_icon(SVG_ICONS[icon_key], icon_color, 20))
             btn.setToolTip(label)
 
@@ -435,7 +495,7 @@ class _CollapsibleSidebarNav(QFrame):
                     f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
                     f"border-radius: 10px; font-size: 15px; font-weight: 700; "
                     f"min-height: 44px; {align_css} }} "
-                    f"QPushButton:hover {{ background-color: rgba(10, 132, 255, 0.22); }} "
+                    f"QPushButton:hover {{ background-color: {COLORS['accent_soft']}; }} "
                     f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
                 )
             else:
@@ -518,14 +578,19 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self._base_calibrations_dir = Path(calibrations_dir)
+        is_default_workspace = (
+            self._base_calibrations_dir.resolve() == DEFAULT_CALIBRATIONS_DIR.resolve()
+        )
+        self._user_settings_path = (
+            get_app_root() / "data" / "user_settings.json"
+            if is_default_workspace
+            else (self._base_calibrations_dir.parent / "user_settings.json")
+        )
         self._owns_db_manager = db_manager is None and repository is None
         if repository is not None:
             self.repository = repository
             self.db_manager = repository.db
         else:
-            is_default_workspace = (
-                self._base_calibrations_dir.resolve() == DEFAULT_CALIBRATIONS_DIR.resolve()
-            )
             default_sqlite = (
                 get_app_root() / "data" / "mova_local.db"
                 if is_default_workspace
@@ -581,6 +646,8 @@ class MainWindow(QMainWindow):
         self._no_gestures_mode: bool = False
         self._stats_enabled: bool = self.repository.get_app_setting("stats_enabled", "1") != "0"
         self._telemetry_enabled: bool = self.repository.get_app_setting("telemetry_enabled", "0") == "1"
+        self._theme_mode: str = self._load_theme_mode_setting()
+        self._color_scheme_connected: bool = False
         self._active_profile: Optional[CalibrationProfile] = None
         self._active_profile_path: Optional[Path] = None
         self._active_path_by_console: dict[str, Path] = {}
@@ -644,9 +711,10 @@ class MainWindow(QMainWindow):
 
         # Layout raíz: Sidebar izquierdo colapsable (232 px <-> 68 px) + QStackedWidget derecho
         central = QWidget(self)
+        self._central = central
         central.setObjectName("centralContainer")
         central.setStyleSheet(
-            f"QWidget#centralContainer {{ background-color: {COLORS['bg_root']}; }}"
+            f"QWidget#centralContainer {{ background-color: {COLORS['bg_app']}; }}"
         )
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
@@ -726,6 +794,14 @@ class MainWindow(QMainWindow):
             style_scroll_area(scroll_area)
 
         self._wire_signals()
+        try:
+            hints = QGuiApplication.styleHints()
+            if hints is not None and hasattr(hints, "colorSchemeChanged"):
+                hints.colorSchemeChanged.connect(self._on_system_color_scheme_changed)
+                self._color_scheme_connected = True
+        except Exception:
+            self._color_scheme_connected = False
+        self.apply_theme_mode(self._theme_mode, persist=False)
         self.sidebar.set_database_status(self.db_manager.status)
         self.diagnostics_view.set_database_status(self.db_manager.status)
         self._refresh_user_displays()
@@ -839,6 +915,7 @@ class MainWindow(QMainWindow):
         )
 
         # Ajustes
+        self.settings_view.theme_mode_changed.connect(self._on_theme_mode_changed)
         self.settings_view.sensitivity_changed.connect(self._on_sensitivity_changed)
         self.settings_view.laptop_mode_toggled.connect(self.set_laptop_camera_mode)
         self.settings_view.no_gestures_toggled.connect(self.set_no_gestures_mode)
@@ -3040,7 +3117,107 @@ class MainWindow(QMainWindow):
         self.home_view.set_environment_warning(msg)
         self.games_view.set_environment_warning(msg)
 
+    # ------------------------------------------------------------------
+    # Tema de la aplicación (Claro / Oscuro / Automático del SO)
+    # ------------------------------------------------------------------
+
+    def _load_theme_mode_setting(self) -> str:
+        """Lee `theme_mode` desde `user_settings.json` con respaldo en la BD local."""
+        try:
+            if self._user_settings_path.exists():
+                raw = json.loads(self._user_settings_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    mode = str(raw.get("theme_mode", "")).strip().lower()
+                    if mode in ("system", "dark", "light"):
+                        return mode
+        except Exception:
+            pass
+        try:
+            db_mode = str(self.repository.get_app_setting("theme_mode", "system") or "system").strip().lower()
+            if db_mode in ("system", "dark", "light"):
+                return db_mode
+        except Exception:
+            pass
+        return "system"
+
+    def _save_theme_mode_setting(self, theme_mode: str) -> None:
+        mode = str(theme_mode or "system").strip().lower()
+        if mode not in ("system", "dark", "light"):
+            mode = "system"
+        try:
+            self._user_settings_path.parent.mkdir(parents=True, exist_ok=True)
+            data: dict[str, object] = {}
+            if self._user_settings_path.exists():
+                loaded = json.loads(self._user_settings_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            data["theme_mode"] = mode
+            self._user_settings_path.write_text(
+                json.dumps(data, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        try:
+            self.repository.set_app_setting("theme_mode", mode)
+        except Exception:
+            pass
+
+    def _on_theme_mode_changed(self, theme_mode: str) -> None:
+        self.apply_theme_mode(theme_mode, persist=True)
+
+    def _on_system_color_scheme_changed(self, _scheme: object = None) -> None:
+        if self._theme_mode == "system":
+            self.apply_theme_mode("system", persist=False)
+
+    def apply_theme_mode(self, theme_mode: str, *, persist: bool = True) -> str:
+        """Aplica el tema `'system' | 'dark' | 'light'` a toda la app y refresca vistas y avatares."""
+        mode = str(theme_mode or "system").strip().lower()
+        if mode not in ("system", "dark", "light"):
+            mode = "system"
+        self._theme_mode = mode
+        if persist:
+            self._save_theme_mode_setting(mode)
+
+        resolved = apply_app_theme(QApplication.instance(), mode)
+        self._central.setStyleSheet(
+            f"QWidget#centralContainer {{ background-color: {COLORS['bg_app']}; }}"
+        )
+        self.stack.setStyleSheet(
+            f"QStackedWidget#mainStack {{ background-color: {COLORS['bg_app']}; }}"
+        )
+        self.sidebar.apply_theme()
+        self.settings_view.set_theme_mode(mode)
+        self.settings_view.apply_theme()
+        self.home_view.apply_theme()
+        self.games_view.apply_theme()
+        self.retroarch_view.apply_theme()
+
+        for scroll_area in self.stack.findChildren(QScrollArea):
+            style_scroll_area(scroll_area)
+
+        for avatar in self.findChildren(AvatarWireframeWidget):
+            avatar.update()
+
+        try:
+            self.profiles_view.refresh()
+        except Exception:
+            pass
+        try:
+            self.stats_view.refresh()
+        except Exception:
+            pass
+        return resolved
+
     def closeEvent(self, event) -> None:
+        if self._color_scheme_connected:
+            try:
+                hints = QGuiApplication.styleHints()
+                if hints is not None and hasattr(hints, "colorSchemeChanged"):
+                    hints.colorSchemeChanged.disconnect(self._on_system_color_scheme_changed)
+            except Exception:
+                pass
+            self._color_scheme_connected = False
         self._retroarch_poll_timer.stop()
         self._minigame_focus_timer.stop()
         self._diagnostics_tester_active = False

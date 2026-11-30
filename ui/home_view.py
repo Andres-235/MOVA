@@ -86,6 +86,7 @@ class HomeView(QWidget):
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        self._scroll = scroll
         content = QWidget(scroll)
         self._content = content
         root = QVBoxLayout(content)
@@ -112,17 +113,10 @@ class HomeView(QWidget):
 
         # Banner de diagnóstico de entorno (oculto si todo OK)
         self.env_banner = QFrame(container)
-        self.env_banner.setStyleSheet(
-            "QFrame { background-color: rgba(255, 159, 10, 0.14); "
-            f"border: 1px solid {COLORS['warning']}; border-radius: 12px; }}"
-        )
         eb_l = QHBoxLayout(self.env_banner)
         eb_l.setContentsMargins(14, 10, 14, 10)
         self.lbl_env_banner = QLabel("", self.env_banner)
         self.lbl_env_banner.setWordWrap(True)
-        self.lbl_env_banner.setStyleSheet(
-            f"color: {COLORS['warning']}; font-weight: 600; font-size: 13px; border: none;"
-        )
         eb_l.addWidget(self.lbl_env_banner)
         self.env_banner.hide()
         cv.addWidget(self.env_banner)
@@ -130,12 +124,6 @@ class HomeView(QWidget):
         # 0. Tarjeta destacada «Continuar jugando»
         self.continue_card = QFrame(container)
         self.continue_card.setObjectName("continuePlayingCard")
-        self.continue_card.setStyleSheet(
-            f"QFrame#continuePlayingCard {{ "
-            f"background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
-            f"stop:0 #171D2B, stop:0.65 {COLORS['bg_surface']}, stop:1 #162235); "
-            f"border: 1px solid {COLORS['border_strong']}; border-radius: 16px; }}"
-        )
         cc_lay = QHBoxLayout(self.continue_card)
         cc_lay.setContentsMargins(22, 18, 22, 18)
         cc_lay.setSpacing(18)
@@ -143,34 +131,18 @@ class HomeView(QWidget):
         self.lbl_continue_icon = QLabel(self.continue_card)
         self.lbl_continue_icon.setFixedSize(72, 48)
         self.lbl_continue_icon.setAlignment(Qt.AlignCenter)
-        self.lbl_continue_icon.setStyleSheet(
-            f"background-color: {COLORS['accent_soft']}; "
-            f"border: 1px solid {COLORS['accent']}; border-radius: 12px;"
-        )
         cc_lay.addWidget(self.lbl_continue_icon, alignment=Qt.AlignVCenter)
 
         cc_txt = QVBoxLayout()
         cc_txt.setSpacing(4)
         self.lbl_continue_eyebrow = QLabel("CONTINUAR JUGANDO", self.continue_card)
-        self.lbl_continue_eyebrow.setStyleSheet(
-            f"color: {COLORS['accent']}; font-size: 11px; font-weight: 800; "
-            "letter-spacing: 1px; border: none; background: transparent;"
-        )
         cc_txt.addWidget(self.lbl_continue_eyebrow)
 
         self.lbl_continue_title = QLabel("", self.continue_card)
-        self.lbl_continue_title.setStyleSheet(
-            f"color: {COLORS['text_primary']}; font-size: 20px; font-weight: 800; "
-            "border: none; background: transparent;"
-        )
         cc_txt.addWidget(self.lbl_continue_title)
 
         self.lbl_continue_meta = QLabel("", self.continue_card)
         self.lbl_continue_meta.setWordWrap(True)
-        self.lbl_continue_meta.setStyleSheet(
-            f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 500; "
-            "border: none; background: transparent;"
-        )
         cc_txt.addWidget(self.lbl_continue_meta)
         cc_lay.addLayout(cc_txt, stretch=1)
 
@@ -215,38 +187,23 @@ class HomeView(QWidget):
         self.proto_card.setMinimumWidth(560)
         self.proto_card.setMaximumWidth(780)
         self.proto_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.proto_card.setStyleSheet(
-            f"QFrame#protoCard {{ background-color: {COLORS['bg_surface']}; "
-            f"border: 1px solid {COLORS['border']}; border-radius: 14px; }} "
-            f"QFrame#protoCard:hover {{ border-color: {COLORS['accent']}; }}"
-        )
         self.proto_card.clicked.connect(lambda: self.open_console_requested.emit("prototipo"))
         pv = QHBoxLayout(self.proto_card)
         pv.setContentsMargins(18, 16, 18, 16)
         pv.setSpacing(14)
 
-        lbl_proto_icon = QLabel(self.proto_card)
-        lbl_proto_icon.setPixmap(
-            render_console_silhouette_pixmap("prototipo", width=56, height=34, color=COLORS["success"])
-        )
-        lbl_proto_icon.setFixedSize(58, 36)
-        lbl_proto_icon.setStyleSheet("background: transparent; border: none;")
-        pv.addWidget(lbl_proto_icon, alignment=Qt.AlignVCenter)
+        self._lbl_proto_icon = QLabel(self.proto_card)
+        self._lbl_proto_icon.setFixedSize(58, 36)
+        self._lbl_proto_icon.setStyleSheet("background: transparent; border: none;")
+        pv.addWidget(self._lbl_proto_icon, alignment=Qt.AlignVCenter)
 
         p_txt = QVBoxLayout()
         p_txt.setSpacing(3)
-        p_name = QLabel("Control cuadrado", self.proto_card)
-        p_name.setStyleSheet(
-            f"font-size: 16px; font-weight: 700; color: {COLORS['text_primary']}; border: none;"
-        )
-        p_txt.addWidget(p_name)
+        self._lbl_proto_name = QLabel("Control cuadrado", self.proto_card)
+        p_txt.addWidget(self._lbl_proto_name)
         self.lbl_proto_sub = QLabel("4 direcciones + A + Start · 5 minijuegos", self.proto_card)
         self.lbl_proto_sub.setWordWrap(True)
         self.lbl_proto_sub.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.lbl_proto_sub.setStyleSheet(
-            f"font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; "
-            f"color: {COLORS['text_muted']}; border: none;"
-        )
         p_txt.addWidget(self.lbl_proto_sub)
         pv.addLayout(p_txt, stretch=1)
 
@@ -255,7 +212,6 @@ class HomeView(QWidget):
         self.badge_proto.setFixedHeight(26)
         self.badge_proto.setAlignment(Qt.AlignCenter)
         self.badge_proto.setFocusPolicy(Qt.NoFocus)
-        self.badge_proto.setStyleSheet(tag_stylesheet("ac"))
         pv.addWidget(self.badge_proto, alignment=Qt.AlignVCenter)
         proto_row.addWidget(self.proto_card)
         proto_row.addStretch()
@@ -326,6 +282,61 @@ class HomeView(QWidget):
         scroll.setWidget(content)
         style_scroll_area(scroll, content)
         outer.addWidget(scroll)
+        self._apply_inline_styles()
+        self._rebuild_roms_summary()
+        self._refresh_continue_card()
+
+    def _apply_inline_styles(self) -> None:
+        self.env_banner.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['warning_bg']}; "
+            f"border: 1px solid {COLORS['warning']}; border-radius: 12px; }}"
+        )
+        self.lbl_env_banner.setStyleSheet(
+            f"color: {COLORS['warning']}; font-weight: 600; font-size: 13px; border: none;"
+        )
+        self.continue_card.setStyleSheet(
+            f"QFrame#continuePlayingCard {{ "
+            f"background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+            f"stop:0 {COLORS['continue_grad_0']}, stop:0.65 {COLORS['bg_surface']}, "
+            f"stop:1 {COLORS['continue_grad_1']}); "
+            f"border: 1px solid {COLORS['border_strong']}; border-radius: 16px; }}"
+        )
+        self.lbl_continue_icon.setStyleSheet(
+            f"background-color: {COLORS['accent_soft']}; "
+            f"border: 1px solid {COLORS['accent']}; border-radius: 12px;"
+        )
+        self.lbl_continue_eyebrow.setStyleSheet(
+            f"color: {COLORS['accent']}; font-size: 11px; font-weight: 800; "
+            "letter-spacing: 1px; border: none; background: transparent;"
+        )
+        self.lbl_continue_title.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 20px; font-weight: 800; "
+            "border: none; background: transparent;"
+        )
+        self.lbl_continue_meta.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 13px; font-weight: 500; "
+            "border: none; background: transparent;"
+        )
+        self.proto_card.setStyleSheet(
+            f"QFrame#protoCard {{ background-color: {COLORS['bg_surface']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 14px; }} "
+            f"QFrame#protoCard:hover {{ border-color: {COLORS['accent']}; }}"
+        )
+        self._lbl_proto_icon.setPixmap(
+            render_console_silhouette_pixmap("prototipo", width=56, height=34, color=COLORS["success"])
+        )
+        self._lbl_proto_name.setStyleSheet(
+            f"font-size: 16px; font-weight: 700; color: {COLORS['text_primary']}; border: none;"
+        )
+        self.lbl_proto_sub.setStyleSheet(
+            f"font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; "
+            f"color: {COLORS['text_muted']}; border: none;"
+        )
+        self.badge_proto.setStyleSheet(tag_stylesheet("ac"))
+
+    def apply_theme(self) -> None:
+        style_scroll_area(self._scroll, self._content)
+        self._apply_inline_styles()
         self._rebuild_roms_summary()
         self._refresh_continue_card()
 

@@ -134,7 +134,9 @@ class RetroArchView(QWidget):
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        self._scroll = scroll
         content = QWidget(scroll)
+        self._content = content
         root = QVBoxLayout(content)
         root.setContentsMargins(
             LAYOUT.page_margin_x,
@@ -193,7 +195,7 @@ class RetroArchView(QWidget):
         # Banner de Configuración General obligatoria
         self.general_banner = QFrame(container)
         self.general_banner.setStyleSheet(
-            "QFrame { background-color: rgba(10, 132, 255, 0.14); "
+            f"QFrame {{ background-color: {COLORS['accent_soft']}; "
             f"border: 1px solid {COLORS['accent']}; border-radius: 12px; }}"
         )
         gb_l = QHBoxLayout(self.general_banner)
@@ -216,7 +218,7 @@ class RetroArchView(QWidget):
         # Banner de sesión activa de RetroArch y foco Win32
         self.session_banner = QFrame(container)
         self.session_banner.setStyleSheet(
-            "QFrame { background-color: rgba(10, 132, 255, 0.16); "
+            f"QFrame {{ background-color: {COLORS['accent_soft']}; "
             f"border: 1.5px solid {COLORS['accent']}; border-radius: 12px; }}"
         )
         sb_l = QHBoxLayout(self.session_banner)
@@ -360,6 +362,7 @@ class RetroArchView(QWidget):
         gp_v.setSpacing(6)
 
         lbl_prof = QLabel("Configuración")
+        self._lbl_prof_label = lbl_prof
         lbl_prof.setStyleSheet(f"font-weight: 600; color: {COLORS['text_muted']}; font-size: 12.5px;")
         gp_v.addWidget(lbl_prof)
 
@@ -372,6 +375,7 @@ class RetroArchView(QWidget):
         sens_row = QHBoxLayout()
         sens_row.setSpacing(8)
         lbl_s = QLabel("Sensibilidad")
+        self._lbl_sens_label = lbl_s
         lbl_s.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
         sens_row.addWidget(lbl_s)
 
@@ -528,6 +532,75 @@ class RetroArchView(QWidget):
         scroll.setWidget(content)
         style_scroll_area(scroll, content)
         outer.addWidget(scroll)
+
+    def apply_theme(self) -> None:
+        style_scroll_area(self._scroll, self._content)
+        self.general_banner.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['accent_soft']}; "
+            f"border: 1px solid {COLORS['accent']}; border-radius: 12px; }}"
+        )
+        self.lbl_general_banner.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-weight: 600; font-size: 12.5px; border: none;"
+        )
+        self.lbl_session_state.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-weight: 700; font-size: 13px; border: none;"
+        )
+        if not self._session_running:
+            self.session_banner.setStyleSheet(
+                f"QFrame {{ background-color: {COLORS['accent_soft']}; "
+                f"border: 1.5px solid {COLORS['accent']}; border-radius: 12px; }}"
+            )
+        self.lbl_rom_meta.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
+        self._lbl_prof_label.setStyleSheet(
+            f"font-weight: 600; color: {COLORS['text_muted']}; font-size: 12.5px;"
+        )
+        self._lbl_sens_label.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
+        self.lbl_sens_val.setStyleSheet(
+            f"color: {COLORS['accent']}; font-weight: 700; font-size: 12px;"
+        )
+        self.chk_no_gestures.setStyleSheet(
+            f"QCheckBox {{ color: {COLORS['text_primary']}; font-weight: 600; padding: 4px 0; }}"
+        )
+        self.lbl_no_gestures_inline.setStyleSheet(
+            f"color: {COLORS['success']}; font-weight: 600; font-size: 12.5px;"
+        )
+        self.avatar_guide_card.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        self.btn_toggle_avatar_guide.setStyleSheet(
+            "QPushButton { background-color: transparent; "
+            f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
+            "border-radius: 8px; padding: 4px 6px; font-size: 13px; font-weight: 700; "
+            "text-align: left; min-height: 30px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_surface']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        self.btn_toggle_avatar_guide.setIcon(
+            render_svg_icon(
+                SVG_ICONS["chevron_down"] if self._avatar_guide_expanded else SVG_ICONS["chevron_right"],
+                COLORS["text_primary"] if self._avatar_guide_expanded else COLORS["text_muted"],
+                16,
+            )
+        )
+        pill_css = (
+            f"QPushButton {{ background-color: {COLORS['bg_surface']}; "
+            f"color: {COLORS['text_secondary']}; border: 1px solid {COLORS['border']}; "
+            "border-radius: 7px; padding: 4px 5px; font-size: 11px; font-weight: 600; min-height: 24px; } "
+            f"QPushButton:checked {{ background-color: {COLORS['accent_soft']}; "
+            f"color: {COLORS['accent']}; border-color: {COLORS['accent']}; }} "
+            f"QPushButton:hover {{ border-color: {COLORS['accent']}; }}"
+        )
+        for pb in self._avatar_pill_buttons.values():
+            pb.setStyleSheet(pill_css)
+        self._render_status()
+        core_st = self._status.cores.get(self._selected_console)
+        if core_st is not None and core_st.installed and core_st.core_path is not None:
+            self.lbl_core_badge.setStyleSheet(tag_stylesheet("ok"))
+        else:
+            self.lbl_core_badge.setStyleSheet(tag_stylesheet("in"))
+        self._on_rom_selected(self.rom_list.currentRow())
+        self.avatar_preview.update()
 
     def _toggle_avatar_guide(self, checked: Optional[bool] = None) -> None:
         now_open = (not self._avatar_guide_expanded) if checked is None else bool(checked)
@@ -762,7 +835,7 @@ class RetroArchView(QWidget):
         spec = CONSOLE_EMULATOR_SPECS[cid]
         title = CONSOLE_DISPLAY_TITLES.get(cid, spec.display_name)
         self.lbl_console_title.setText(title)
-        g0, g1 = CONSOLE_GRADIENTS.get(cid, ("#1f2430", "#0d0f14"))
+        g0, g1 = CONSOLE_GRADIENTS.get(cid, (COLORS["bg_elevated"], COLORS["bg_app"]))
         self.side_cover.setStyleSheet(
             f"QFrame#retroSideCover {{ "
             f"background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {g0}, stop:1 {g1}); "
@@ -831,7 +904,7 @@ class RetroArchView(QWidget):
         else:
             if has_focus:
                 self.session_banner.setStyleSheet(
-                    "QFrame { background-color: rgba(48, 209, 88, 0.14); "
+                    f"QFrame {{ background-color: {COLORS['success_bg']}; "
                     f"border: 1.5px solid {COLORS['success']}; border-radius: 12px; }}"
                 )
                 self.lbl_session_state.setText(
@@ -839,7 +912,7 @@ class RetroArchView(QWidget):
                 )
             else:
                 self.session_banner.setStyleSheet(
-                    "QFrame { background-color: rgba(255, 159, 10, 0.14); "
+                    f"QFrame {{ background-color: {COLORS['warning_bg']}; "
                     f"border: 1.5px solid {COLORS['warning']}; border-radius: 12px; }}"
                 )
                 self.lbl_session_state.setText(

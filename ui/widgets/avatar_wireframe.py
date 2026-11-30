@@ -35,7 +35,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from ui.theme.layout import COLORS
+from ui.theme.layout import COLORS, get_active_theme
 
 DEFAULT_FEATURE_SCALES: dict[str, float] = {
     "head_yaw": 0.22,
@@ -908,11 +908,13 @@ class AvatarWireframeWidget(QWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
 
+        is_light = get_active_theme() == "light"
         w = float(self.width())
         h = float(self.height())
         outer_rect = QRectF(0.5, 0.5, max(1.0, w - 1.0), max(1.0, h - 1.0))
 
-        painter.setBrush(QColor(COLORS["bg_root"]))
+        bg_hex = COLORS.get("bg_app", "#F4F6FA" if is_light else "#0F1117")
+        painter.setBrush(QColor(bg_hex))
         painter.setPen(QPen(QColor(COLORS["border"]), 1.25))
         painter.drawRoundedRect(outer_rect, 12.0, 12.0)
 
@@ -926,8 +928,12 @@ class AvatarWireframeWidget(QWidget):
         scale = min(face_rect.width() / 2.30, face_rect.height() / 2.35)
 
         glow = QRadialGradient(QPointF(cx, cy), max(40.0, scale * 1.4))
-        glow.setColorAt(0.0, QColor(10, 132, 255, 22))
-        glow.setColorAt(1.0, QColor(15, 17, 23, 0))
+        if is_light:
+            glow.setColorAt(0.0, QColor(0, 102, 204, 24))
+            glow.setColorAt(1.0, QColor(244, 246, 250, 0))
+        else:
+            glow.setColorAt(0.0, QColor(10, 132, 255, 22))
+            glow.setColorAt(1.0, QColor(15, 17, 23, 0))
         painter.setPen(Qt.NoPen)
         painter.setBrush(QBrush(glow))
         painter.drawEllipse(QPointF(cx, cy), scale * 1.30, scale * 1.30)
@@ -988,15 +994,29 @@ class AvatarWireframeWidget(QWidget):
         self, painter: QPainter, pose: AvatarPose, cx: float, cy: float, scale: float
     ) -> None:
         painter.save()
-        base_line = QColor(148, 178, 214, 215)
-        soft_line = QColor(96, 122, 158, 145)
-        accent_blue = QColor("#2997FF")
-        accent_green = QColor("#30D158")
+        is_light = get_active_theme() == "light"
+        if is_light:
+            base_line = QColor(51, 65, 85, 225)
+            soft_line = QColor(100, 116, 139, 165)
+            contour_base = QColor(30, 58, 102, 225)
+            contour_fill = QColor(255, 255, 255, 220)
+            brow_base = QColor(17, 24, 39, 235)
+            accent_blue = QColor("#0066CC")
+            accent_green = QColor("#16A34A")
+        else:
+            base_line = QColor(148, 178, 214, 215)
+            soft_line = QColor(96, 122, 158, 145)
+            contour_base = QColor(110, 146, 192, 215)
+            contour_fill = QColor(23, 26, 34, 155)
+            brow_base = QColor(186, 210, 238, 235)
+            accent_blue = QColor("#0A84FF")
+            accent_green = QColor("#30D158")
+
         emp = pose.emphasis
         head_emp = emp.get("head", 0.0)
 
-        contour_col = self._blend_color(QColor(110, 146, 192, 215), accent_blue, head_emp * 0.75)
-        painter.setBrush(QColor(23, 26, 34, 155))
+        contour_col = self._blend_color(contour_base, accent_blue, head_emp * 0.75)
+        painter.setBrush(contour_fill)
         painter.setPen(QPen(contour_col, 2.0, Qt.SolidLine, Qt.RoundCap))
         painter.drawPath(self._build_smooth_path(self._to_qpoints(pose.contour, cx, cy, scale), closed=True))
 
@@ -1013,7 +1033,7 @@ class AvatarWireframeWidget(QWidget):
 
         for skey, arr in (("left_brow", pose.left_brow), ("right_brow", pose.right_brow)):
             be = emp.get(skey, 0.0)
-            bcol = self._blend_color(QColor(186, 210, 238, 235), accent_blue, be)
+            bcol = self._blend_color(brow_base, accent_blue, be)
             painter.setPen(QPen(bcol, 2.5 + be * 0.8, Qt.SolidLine, Qt.RoundCap))
             painter.drawPath(self._build_smooth_path(self._to_qpoints(arr, cx, cy, scale)))
 
@@ -1043,10 +1063,25 @@ class AvatarWireframeWidget(QWidget):
         cy: float,
         scale: float,
     ) -> None:
+        is_light = get_active_theme() == "light"
         u_qpts = self._to_qpoints(upper, cx, cy, scale)
         l_qpts = self._to_qpoints(lower, cx, cy, scale)
-        accent_eye = QColor("#30D158") if emphasis > 0.35 else QColor("#2997FF")
-        eye_col = self._blend_color(QColor(180, 212, 245, 235), accent_eye, emphasis)
+        if is_light:
+            accent_eye = QColor("#16A34A") if emphasis > 0.35 else QColor("#0066CC")
+            eye_base = QColor(17, 24, 39, 230)
+            sclera_fill = QColor(255, 255, 255, 235)
+            iris_col = QColor("#0066CC")
+            iris_fill = QColor(0, 102, 204, 65)
+            pupil_fill = QColor(17, 24, 39, 240)
+        else:
+            accent_eye = QColor("#30D158") if emphasis > 0.35 else QColor("#0A84FF")
+            eye_base = QColor(180, 212, 245, 235)
+            sclera_fill = QColor(11, 16, 26, 210)
+            iris_col = QColor("#0A84FF")
+            iris_fill = QColor(10, 132, 255, 70)
+            pupil_fill = QColor(10, 14, 22, 235)
+
+        eye_col = self._blend_color(eye_base, accent_eye, emphasis)
 
         aperture = self._build_smooth_path(u_qpts, closed=False)
         lower_rev = list(reversed(l_qpts))
@@ -1062,17 +1097,16 @@ class AvatarWireframeWidget(QWidget):
         if openness > 0.16:
             painter.save()
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(11, 16, 26, 210))
+            painter.setBrush(sclera_fill)
             painter.drawPath(aperture)
             painter.setClipPath(aperture)
             ic = QPointF(cx + float(iris_center[0]) * scale, cy + float(iris_center[1]) * scale)
             ir = max(2.6, iris_radius * scale)
-            iris_col = QColor("#2997FF")
             painter.setPen(QPen(iris_col, 1.4))
-            painter.setBrush(QColor(41, 151, 255, 70))
+            painter.setBrush(iris_fill)
             painter.drawEllipse(ic, ir, ir)
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(10, 14, 22, 235))
+            painter.setBrush(pupil_fill)
             painter.drawEllipse(ic, ir * 0.45, ir * 0.45)
             painter.restore()
 
@@ -1085,12 +1119,21 @@ class AvatarWireframeWidget(QWidget):
     def _draw_lips(
         self, painter: QPainter, pose: AvatarPose, emphasis: float, cx: float, cy: float, scale: float
     ) -> None:
+        is_light = get_active_theme() == "light"
         ou = self._to_qpoints(pose.outer_lip_upper, cx, cy, scale)
         ol = self._to_qpoints(pose.outer_lip_lower, cx, cy, scale)
         iu = self._to_qpoints(pose.inner_lip_upper, cx, cy, scale)
         il = self._to_qpoints(pose.inner_lip_lower, cx, cy, scale)
-        lip_col = self._blend_color(QColor(172, 200, 232, 225), QColor("#2997FF"), emphasis)
-        inner_col = self._blend_color(QColor(112, 140, 178, 190), QColor("#2997FF"), emphasis)
+        if is_light:
+            accent_lip = QColor("#0066CC")
+            lip_col = self._blend_color(QColor(30, 58, 102, 230), accent_lip, emphasis)
+            inner_col = self._blend_color(QColor(71, 85, 105, 200), accent_lip, emphasis)
+            cavity_fill = QColor(30, 41, 59, 190)
+        else:
+            accent_lip = QColor("#0A84FF")
+            lip_col = self._blend_color(QColor(172, 200, 232, 225), accent_lip, emphasis)
+            inner_col = self._blend_color(QColor(112, 140, 178, 190), accent_lip, emphasis)
+            cavity_fill = QColor(8, 10, 16, 225)
 
         gap = abs(
             float(pose.inner_lip_lower[len(pose.inner_lip_lower) // 2, 1])
@@ -1098,7 +1141,7 @@ class AvatarWireframeWidget(QWidget):
         )
         if gap > 0.025:
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(8, 10, 16, 225))
+            painter.setBrush(cavity_fill)
             painter.drawPolygon(QPolygonF(iu + list(reversed(il))))
 
         painter.setBrush(Qt.NoBrush)
@@ -1113,8 +1156,10 @@ class AvatarWireframeWidget(QWidget):
         self, painter: QPainter, arrow: HeadArrowCue, cx: float, cy: float, scale: float
     ) -> None:
         painter.save()
-        neon = QColor("#30D158")
-        glow_pen = QPen(QColor(48, 209, 88, 65), 7.5, Qt.SolidLine, Qt.RoundCap)
+        is_light = get_active_theme() == "light"
+        neon = QColor("#16A34A") if is_light else QColor("#30D158")
+        glow_col = QColor(22, 163, 74, 55) if is_light else QColor(48, 209, 88, 65)
+        glow_pen = QPen(glow_col, 7.5, Qt.SolidLine, Qt.RoundCap)
         main_pen = QPen(neon, 2.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
 
         if arrow.is_roll_only:
@@ -1159,6 +1204,7 @@ class AvatarWireframeWidget(QWidget):
 
     def _draw_header(self, painter: QPainter, w: float) -> None:
         painter.save()
+        is_light = get_active_theme() == "light"
         badge_text = self._button_name.upper() if self._button_name else "NEUTRO"
         badge_font = QFont("Segoe UI", 8 if self._compact else 9, QFont.Bold)
         painter.setFont(badge_font)
@@ -1167,7 +1213,10 @@ class AvatarWireframeWidget(QWidget):
         pill_h = 20.0 if self._compact else 24.0
         pill_rect = QRectF(10.0, 8.0, pill_w, pill_h)
         fg = QColor(COLORS["accent"]) if self._mode == "gesture" else QColor(COLORS["text_muted"])
-        bg = QColor(10, 132, 255, 36) if self._mode == "gesture" else QColor(30, 34, 45, 190)
+        if self._mode == "gesture":
+            bg = QColor(0, 102, 204, 28) if is_light else QColor(10, 132, 255, 36)
+        else:
+            bg = QColor(COLORS["bg_elevated"])
         painter.setPen(QPen(fg, 1.0))
         painter.setBrush(bg)
         painter.drawRoundedRect(pill_rect, pill_h * 0.5, pill_h * 0.5)

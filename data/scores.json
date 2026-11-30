@@ -2,9 +2,18 @@
   "profiles": {
     "default": {
       "snake": {
-        "best_score": 80,
-        "sessions_gestos": 9,
-        "sessions_sin_gestos": 1
+        "best_score": 90,
+        "sessions_gestos": 10,
+        "sessions_sin_gestos": 1,
+        "duration_s": 90.35,
+        "gesture_counts": {
+          "Sonreir amplio": 8,
+          "Subir cejas": 12,
+          "Girar cabeza izquierda": 10,
+          "Bajar mirada": 17,
+          "Girar cabeza derecha": 10
+        },
+        "played_at": "2026-11-29T23:28:57.783223-05:00"
       },
       "game_2048": {
         "best_score": 1256,
@@ -95,11 +104,11 @@
   },
   "last_played": {
     "default": {
-      "game_id": "rom:sheepitup_ntsc",
-      "title": "Sheepitup (NTSC)",
-      "console_id": "atari2600",
-      "profile_name": "Configuración General",
-      "timestamp": "2026-11-28T22:24:37.007789-05:00"
+      "game_id": "snake",
+      "title": "La culebrita (Snake)",
+      "console_id": "prototipo",
+      "profile_name": "config5",
+      "timestamp": "2026-11-29T23:28:57.880704-05:00"
     }
   },
   "history": [
@@ -152,6 +161,21 @@
       "gesture_counts": {},
       "played_at": "2026-11-28T22:24:36.972940-05:00",
       "duration_s": 3.59
+    },
+    {
+      "profile_name": "default",
+      "game_key": "snake",
+      "score": 90,
+      "mode": "gestos",
+      "gesture_counts": {
+        "Sonreir amplio": 8,
+        "Subir cejas": 12,
+        "Girar cabeza izquierda": 10,
+        "Bajar mirada": 17,
+        "Girar cabeza derecha": 10
+      },
+      "played_at": "2026-11-29T23:28:57.783223-05:00",
+      "duration_s": 90.35
     }
   ]
 }

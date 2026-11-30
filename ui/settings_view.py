@@ -7,6 +7,7 @@ from typing import Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -19,12 +20,13 @@ from PySide6.QtWidgets import (
 )
 
 from database.repository import UserRecord
-from ui.theme.layout import COLORS
+from ui.theme.layout import COLORS, LAYOUT, style_scroll_area
 
 
 class SettingsView(QWidget):
-    """Ajustes de reconocimiento, privacidad, cuenta y acceso a Diagnóstico."""
+    """Ajustes de apariencia, reconocimiento, privacidad, cuenta y acceso a Diagnóstico."""
 
+    theme_mode_changed = Signal(str)
     sensitivity_changed = Signal(float)
     laptop_mode_toggled = Signal(bool)
     no_gestures_toggled = Signal(bool)
@@ -38,6 +40,9 @@ class SettingsView(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self._row_titles: list[QLabel] = []
+        self._row_descs: list[QLabel] = []
+        self._dividers: list[QFrame] = []
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -46,9 +51,16 @@ class SettingsView(QWidget):
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        self._scroll = scroll
         content = QWidget(scroll)
+        self._content = content
         root = QVBoxLayout(content)
-        root.setContentsMargins(32, 28, 32, 32)
+        root.setContentsMargins(
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_y,
+            LAYOUT.page_margin_x,
+            LAYOUT.page_margin_x,
+        )
         root.setSpacing(14)
 
         center_row = QHBoxLayout()
@@ -58,7 +70,7 @@ class SettingsView(QWidget):
 
         container = QWidget(content)
         self._container = container
-        container.setMaximumWidth(1040)
+        container.setMaximumWidth(LAYOUT.page_max_width)
         container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         cv = QVBoxLayout(container)
         cv.setContentsMargins(0, 0, 0, 0)
@@ -67,6 +79,40 @@ class SettingsView(QWidget):
         lbl_h = QLabel("Ajustes", container)
         lbl_h.setProperty("role", "hero")
         cv.addWidget(lbl_h)
+
+        # --- Apariencia / Sistema ---
+        cv.addWidget(self._section_label("Apariencia"))
+        theme_panel = QFrame(container)
+        theme_panel.setProperty("panel", True)
+        tv = QVBoxLayout(theme_panel)
+        tv.setContentsMargins(20, 10, 20, 10)
+        tv.setSpacing(0)
+
+        theme_widget = QWidget(theme_panel)
+        theme_widget.setProperty("optionRow", True)
+        theme_widget.setMinimumHeight(44)
+        theme_row = QHBoxLayout(theme_widget)
+        theme_row.setContentsMargins(0, 10, 0, 10)
+        t_txt = QVBoxLayout()
+        t_txt.setSpacing(2)
+        t_txt.addWidget(self._row_title("Tema de la aplicación"))
+        t_txt.addWidget(
+            self._row_desc(
+                "Adapta automáticamente los colores al tema claro u oscuro de Windows, o elige uno fijo"
+            )
+        )
+        theme_row.addLayout(t_txt, stretch=1)
+
+        self.combo_theme = QComboBox(theme_widget)
+        self.combo_theme.setCursor(Qt.PointingHandCursor)
+        self.combo_theme.setMinimumWidth(230)
+        self.combo_theme.addItem("Seguir tema del sistema", "system")
+        self.combo_theme.addItem("Modo oscuro", "dark")
+        self.combo_theme.addItem("Modo claro", "light")
+        self.combo_theme.currentIndexChanged.connect(self._on_theme_changed)
+        theme_row.addWidget(self.combo_theme, alignment=Qt.AlignVCenter)
+        tv.addWidget(theme_widget)
+        cv.addWidget(theme_panel)
 
         # --- Reconocimiento ---
         cv.addWidget(self._section_label("Reconocimiento"))
@@ -277,7 +323,50 @@ class SettingsView(QWidget):
         root.addStretch(1)
 
         scroll.setWidget(content)
+        style_scroll_area(scroll, content)
         outer.addWidget(scroll)
+        self.apply_theme()
+
+    def _on_theme_changed(self, _index: int) -> None:
+        mode = str(self.combo_theme.currentData() or "system")
+        self.theme_mode_changed.emit(mode)
+
+    def set_theme_mode(self, theme_mode: str) -> None:
+        target = str(theme_mode or "system").strip().lower()
+        if target not in ("system", "dark", "light"):
+            target = "system"
+        self.combo_theme.blockSignals(True)
+        for i in range(self.combo_theme.count()):
+            if str(self.combo_theme.itemData(i)) == target:
+                self.combo_theme.setCurrentIndex(i)
+                break
+        self.combo_theme.blockSignals(False)
+
+    def apply_theme(self) -> None:
+        style_scroll_area(self._scroll, self._content)
+        self.lbl_sens_val.setStyleSheet(
+            f"color: {COLORS['accent']}; font-weight: 700; font-size: 14px;"
+        )
+        self.btn_toggle_advanced.setStyleSheet(
+            "QPushButton { background-color: transparent; "
+            f"color: {COLORS['text_secondary']}; border: 2px solid transparent; "
+            "border-radius: 8px; text-align: left; padding: 8px 4px; "
+            "font-size: 14px; font-weight: 700; min-height: 44px; } "
+            f"QPushButton:hover {{ color: {COLORS['text_primary']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        self._advanced_box.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
+        )
+        for lbl in self._row_titles:
+            lbl.setStyleSheet(
+                f"color: {COLORS['text_primary']}; font-size: 15px; font-weight: 600; border: none;"
+            )
+        for lbl in self._row_descs:
+            lbl.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px; border: none;")
+        for line in self._dividers:
+            line.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
 
     def _on_advanced_toggled(self, expanded: bool) -> None:
         self._advanced_box.setVisible(bool(expanded))
@@ -295,18 +384,21 @@ class SettingsView(QWidget):
         lbl.setStyleSheet(
             f"color: {COLORS['text_primary']}; font-size: 15px; font-weight: 600; border: none;"
         )
+        self._row_titles.append(lbl)
         return lbl
 
     def _row_desc(self, text: str) -> QLabel:
         lbl = QLabel(text)
         lbl.setWordWrap(True)
         lbl.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 13px; border: none;")
+        self._row_descs.append(lbl)
         return lbl
 
     def _divider(self) -> QFrame:
         line = QFrame(self._container)
         line.setFixedHeight(1)
         line.setStyleSheet(f"background-color: {COLORS['border']}; border: none;")
+        self._dividers.append(line)
         return line
 
     def _switch_row(self, title: str, desc: str, chk: QCheckBox) -> QWidget:

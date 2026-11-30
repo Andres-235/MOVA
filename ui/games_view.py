@@ -117,7 +117,9 @@ class GamesView(QWidget):
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        self._scroll = scroll
         content = QWidget(scroll)
+        self._content = content
         root = QVBoxLayout(content)
         root.setContentsMargins(
             LAYOUT.page_margin_x,
@@ -169,7 +171,7 @@ class GamesView(QWidget):
         # Banner de diagnóstico de entorno (oculto si todo OK)
         self.env_banner = QFrame(container)
         self.env_banner.setStyleSheet(
-            "QFrame { background-color: rgba(255, 159, 10, 0.14); "
+            f"QFrame {{ background-color: {COLORS['warning_bg']}; "
             f"border: 1px solid {COLORS['warning']}; border-radius: 12px; }}"
         )
         eb_l = QHBoxLayout(self.env_banner)
@@ -186,7 +188,7 @@ class GamesView(QWidget):
         # Banner de Configuración General obligatoria
         self.general_banner = QFrame(container)
         self.general_banner.setStyleSheet(
-            "QFrame { background-color: rgba(10, 132, 255, 0.14); "
+            f"QFrame {{ background-color: {COLORS['accent_soft']}; "
             f"border: 1px solid {COLORS['accent']}; border-radius: 12px; }}"
         )
         gb_l = QHBoxLayout(self.general_banner)
@@ -333,6 +335,7 @@ class GamesView(QWidget):
         gc_v.setSpacing(6)
 
         lbl_cfg = QLabel("Configuración")
+        self._lbl_cfg_label = lbl_cfg
         lbl_cfg.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12.5px; font-weight: 600;")
         gc_v.addWidget(lbl_cfg)
 
@@ -345,6 +348,7 @@ class GamesView(QWidget):
         sens_row = QHBoxLayout()
         sens_row.setSpacing(8)
         lbl_s = QLabel("Sensibilidad")
+        self._lbl_sens_label = lbl_s
         lbl_s.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
         sens_row.addWidget(lbl_s)
 
@@ -500,6 +504,78 @@ class GamesView(QWidget):
         scroll.setWidget(content)
         style_scroll_area(scroll, content)
         outer.addWidget(scroll)
+
+    def apply_theme(self) -> None:
+        style_scroll_area(self._scroll, self._content)
+        self.env_banner.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['warning_bg']}; "
+            f"border: 1px solid {COLORS['warning']}; border-radius: 12px; }}"
+        )
+        self.lbl_env_banner.setStyleSheet(
+            f"color: {COLORS['warning']}; font-weight: 600; font-size: 13px; border: none;"
+        )
+        self.general_banner.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['accent_soft']}; "
+            f"border: 1px solid {COLORS['accent']}; border-radius: 12px; }}"
+        )
+        self.lbl_general_banner.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-weight: 600; font-size: 12.5px; border: none;"
+        )
+        self.lbl_side_status.setStyleSheet(tag_stylesheet("ok"))
+        self.lbl_side_score.setStyleSheet(tag_stylesheet("mu"))
+        self.lbl_side_desc.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12.5px;")
+        self.lbl_side_inputs.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 600;"
+        )
+        self._lbl_cfg_label.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 12.5px; font-weight: 600;"
+        )
+        self._lbl_sens_label.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
+        self.lbl_sens_val.setStyleSheet(
+            f"color: {COLORS['accent']}; font-weight: 700; font-size: 12px;"
+        )
+        self.chk_no_gestures.setStyleSheet(
+            f"QCheckBox {{ color: {COLORS['text_primary']}; font-weight: 600; padding: 4px 0 2px 0; }}"
+        )
+        self.lbl_no_gestures_inline.setStyleSheet(
+            f"color: {COLORS['success']}; font-size: 12.5px; font-weight: 600;"
+        )
+        self.avatar_guide_card.setStyleSheet(
+            f"QFrame {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        self.btn_toggle_avatar_guide.setStyleSheet(
+            "QPushButton { background-color: transparent; "
+            f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
+            "border-radius: 8px; padding: 4px 6px; font-size: 13px; font-weight: 700; "
+            "text-align: left; min-height: 30px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_surface']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        self.btn_toggle_avatar_guide.setIcon(
+            render_svg_icon(
+                SVG_ICONS["chevron_down"] if self._avatar_guide_expanded else SVG_ICONS["chevron_right"],
+                COLORS["text_primary"] if self._avatar_guide_expanded else COLORS["text_muted"],
+                16,
+            )
+        )
+        pill_css = (
+            f"QPushButton {{ background-color: {COLORS['bg_surface']}; "
+            f"color: {COLORS['text_secondary']}; border: 1px solid {COLORS['border']}; "
+            "border-radius: 7px; padding: 4px 6px; font-size: 11.5px; font-weight: 600; min-height: 24px; } "
+            f"QPushButton:checked {{ background-color: {COLORS['accent_soft']}; "
+            f"color: {COLORS['accent']}; border-color: {COLORS['accent']}; }} "
+            f"QPushButton:hover {{ border-color: {COLORS['accent']}; }}"
+        )
+        for pb in self._avatar_pill_buttons.values():
+            pb.setStyleSheet(pill_css)
+        if not self._has_active_profile:
+            self.lbl_pretest_badge.setStyleSheet(tag_stylesheet("mu"))
+        elif "verificada" in self.lbl_pretest_badge.text().lower():
+            self.lbl_pretest_badge.setStyleSheet(tag_stylesheet("ok"))
+        else:
+            self.lbl_pretest_badge.setStyleSheet(tag_stylesheet("no"))
+        self.avatar_preview.update()
 
     def _toggle_avatar_guide(self, checked: Optional[bool] = None) -> None:
         now_open = (not self._avatar_guide_expanded) if checked is None else bool(checked)
