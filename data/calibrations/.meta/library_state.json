@@ -42,7 +42,7 @@
   "last_config_by_game": {
     "prototipo:pong": "config5",
     "prototipo:sokoban": "config5",
-    "prototipo:tictactoe": "Configuración General C",
+    "prototipo:tictactoe": "config5",
     "prototipo:snake": "config5",
     "atari2600:rom:sheepitup_ntsc": "Configuración General",
     "prototipo:game_2048": "Configuración General C"
