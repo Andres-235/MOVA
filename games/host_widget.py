@@ -251,6 +251,7 @@ class GameCanvasWidget(QWidget):
 
     def dispatch_button(self, kind: str, button: str) -> None:
         """Envía un evento lógico (`press` / `release`) al minijuego."""
+        self._sync_state_signals()
         now_ms = time.perf_counter() * 1000.0
         if kind == "press":
             is_new_press = button not in self._held_start_ms
@@ -378,6 +379,8 @@ class GameHostWindow(QMainWindow):
         self._canvas_press_counts: dict[str, int] = {}
         self.last_duration_s: float = 0.0
         self.last_gesture_counts: dict[str, int] = {}
+        self.best_session_score: int = 0
+        self._sync_peak_score()
 
         self.setWindowTitle(f"MOVA — {game.title}")
         self.resize(1280, 820)
@@ -414,8 +417,11 @@ class GameHostWindow(QMainWindow):
         self.lbl_variant.setVisible(self.variant == GAME_VARIANT_EXTENDED)
         top_bar.addWidget(self.lbl_variant)
 
-        best = self.score_store.get_high_score(
-            game.score_key, profile_name=profile_name, variant=self.variant
+        best = max(
+            self.best_session_score,
+            self.score_store.get_high_score(
+                game.score_key, profile_name=profile_name, variant=self.variant
+            ),
         )
         self.lbl_best = QLabel(f"Récord: {best}")
         self.lbl_best.setStyleSheet(
@@ -511,7 +517,21 @@ class GameHostWindow(QMainWindow):
         self.set_keyboard_only_mode()
         self.switch_to_no_gestures_requested.emit()
 
+    def _sync_peak_score(self, score: Optional[int] = None) -> int:
+        """Actualiza y retorna el puntaje máximo alcanzado en toda la sesión."""
+        current = int(getattr(self.game, "score", 0) or 0)
+        if hasattr(self.game, "get_best_session_score"):
+            game_peak = int(self.game.get_best_session_score() or 0)
+        else:
+            game_peak = int(getattr(self.game, "best_session_score", 0) or 0)
+        peak = max(int(getattr(self, "best_session_score", 0)), current, game_peak)
+        if score is not None:
+            peak = max(peak, int(score))
+        self.best_session_score = peak
+        return peak
+
     def _reset_game(self) -> None:
+        self._sync_peak_score()
         self.game.reset()
         self.canvas.release_all_buttons()
         self.canvas.setFocus()
@@ -536,8 +556,9 @@ class GameHostWindow(QMainWindow):
         self.pause_changed.emit(paused)
 
     def _handle_score_changed(self, score: int) -> None:
+        peak_score = self._sync_peak_score(score)
         best = max(
-            score,
+            peak_score,
             self.score_store.get_high_score(
                 self.game.score_key,
                 profile_name=self.profile_name,
@@ -571,7 +592,27 @@ class GameHostWindow(QMainWindow):
             return dict(self._canvas_press_counts)
         return {}
 
+    def _record_session_score(self) -> int:
+        """Persiste en ScoreStore el puntaje máximo alcanzado en la sesión."""
+        duration_s = self.get_session_duration_s()
+        gesture_counts = self.get_gesture_counts()
+        final_score = self._sync_peak_score()
+        self.last_duration_s = duration_s
+        self.last_gesture_counts = dict(gesture_counts)
+        self.score_store.record_session(
+            score_key=self.game.score_key,
+            score=final_score,
+            mode=self.mode,
+            profile_name=self.profile_name,
+            duration_s=duration_s,
+            gesture_counts=gesture_counts,
+            played_at=datetime.now().astimezone().isoformat(),
+            variant=self.variant,
+        )
+        return final_score
+
     def closeEvent(self, event) -> None:
+        self._sync_peak_score()
         self.canvas.stop()
         # Asegurar que el motor de visión nunca quede en estado pausado al cerrar la partida
         if self._on_pause_changed is not None:
@@ -582,21 +623,8 @@ class GameHostWindow(QMainWindow):
                 pass
         if not self._closed_emitted:
             self._closed_emitted = True
-            duration_s = self.get_session_duration_s()
-            gesture_counts = self.get_gesture_counts()
-            self.last_duration_s = duration_s
-            self.last_gesture_counts = dict(gesture_counts)
-            self.score_store.record_session(
-                score_key=self.game.score_key,
-                score=self.game.score,
-                mode=self.mode,
-                profile_name=self.profile_name,
-                duration_s=duration_s,
-                gesture_counts=gesture_counts,
-                played_at=datetime.now().astimezone().isoformat(),
-                variant=self.variant,
-            )
-            self.game_closed.emit(self.game.score_key, self.game.score, self.mode)
+            final_score = self._record_session_score()
+            self.game_closed.emit(self.game.score_key, final_score, self.mode)
         super().closeEvent(event)
 
 

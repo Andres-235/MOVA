@@ -128,9 +128,10 @@ def test_initial_variant_is_standard_and_not_persisted_between_sessions(
         assert win1.games_view.btn_variant_standard.isChecked()
         assert not win1.games_view.btn_variant_extended.isChecked()
 
-        # Selector accesible en Control cuadrado: >= 44 px y navegable con Tab
-        assert win1.games_view.btn_variant_standard.minimumHeight() >= 44
-        assert win1.games_view.btn_variant_extended.minimumHeight() >= 44
+        # Selector accesible en Control cuadrado: contenedor >= 44 px (botones internos 40 px) y navegable con Tab
+        assert win1.games_view.variant_segment.minimumHeight() >= 44
+        assert win1.games_view.btn_variant_standard.minimumHeight() == 40
+        assert win1.games_view.btn_variant_extended.minimumHeight() == 40
         assert win1.games_view.btn_variant_standard.focusPolicy() & Qt.TabFocus
         assert win1.games_view.btn_variant_extended.focusPolicy() & Qt.TabFocus
 
@@ -586,9 +587,9 @@ def test_segmented_selectors_compact_proportions_and_radii(qapp, tmp_path: Path)
     try:
         seg = win.games_view.variant_segment
         assert 40 <= seg.height() <= 44 or 40 <= seg.maximumHeight() <= 44
-        assert "border-radius: 10px" in seg.styleSheet()
-        assert "border-radius: 8px" in win.games_view.btn_variant_standard.styleSheet()
-        assert "border-radius: 8px" in win.games_view.btn_variant_extended.styleSheet()
+        assert "border-radius: 22px" in seg.styleSheet()
+        assert "border-radius: 20px" in win.games_view.btn_variant_standard.styleSheet()
+        assert "border-radius: 20px" in win.games_view.btn_variant_extended.styleSheet()
 
         sf = win.stats_view._variant_filter_frame
         assert 40 <= sf.maximumHeight() <= 44
@@ -768,13 +769,28 @@ def test_snake_extended_menu_navigation_pause_and_golden_apple(qapp):
     assert game.score == score_pre_exp
     assert game.game_over is False
 
-    # Probar opción "Reiniciar partida" desde pausa extendida con Espacio
+    # Probar opción "Reiniciar partida" desde pausa extendida con flanco + doble confirmación «¿Seguro?»
     game.handle_event(GameEvent("press", "Start"))
-    game.handle_event(GameEvent("press", "Abajo"))  # change_mode
-    game.handle_event(GameEvent("press", "Abajo"))  # restart
+    game.handle_event(GameEvent("release", "Start"))
+    game.handle_event(GameEvent("press", "Abajo"))  # 0 -> 1 (change_mode)
+    game.handle_event(GameEvent("release", "Abajo"))
+    game.update(0.45)
+    game.handle_event(GameEvent("press", "Abajo"))  # 1 -> 2 (restart)
+    game.handle_event(GameEvent("release", "Abajo"))
+    assert game.get_active_menu_index() == 2
     game.handle_event(GameEvent("press", "Espacio"))
+    game.handle_event(GameEvent("release", "Espacio"))
+    assert game.is_restart_confirm_active() is True
+    assert game.get_active_menu_index() == 0  # Foco inicial en "No"
+    game.update(0.45)
+    game.handle_event(GameEvent("press", "Abajo"))  # No (0) -> Sí (1)
+    game.handle_event(GameEvent("release", "Abajo"))
+    assert game.get_active_menu_index() == 1
+    game.handle_event(GameEvent("press", "Espacio"))
+    game.handle_event(GameEvent("release", "Espacio"))
     assert game.paused is False
     assert game.in_internal_menu is False
+    assert game.is_restart_confirm_active() is False
     assert game.score == 0
     assert (game.cols, game.rows) == (32, 22)
 
@@ -1078,12 +1094,19 @@ def test_variant_pill_selector_geometry_focus_and_help_layout(qapp, tmp_path: Pa
             QSizePolicy.Maximum,
         )
         assert seg.layout().spacing() == 0
+        margins = seg.layout().contentsMargins()
+        assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (2, 2, 2, 2)
         assert "border-radius: 22px" in seg.styleSheet()
 
+        seg.layout().activate()
         for btn in (gv.btn_variant_standard, gv.btn_variant_extended):
             assert btn.focusPolicy() == Qt.FocusPolicy.TabFocus
-            assert btn.minimumHeight() == 44
+            assert btn.minimumHeight() == 40
+            assert btn.maximumHeight() == 40
             assert "border-radius: 20px" in btn.styleSheet()
+            top_gap = btn.geometry().top()
+            bottom_gap = seg.height() - (btn.geometry().bottom() + 1)
+            assert top_gap == bottom_gap
 
         # Texto de ayuda debajo del selector con wordWrap activado
         assert isinstance(gv.variant_bar.layout(), QVBoxLayout)
@@ -1102,5 +1125,122 @@ def test_variant_pill_selector_geometry_focus_and_help_layout(qapp, tmp_path: Pa
             assert "border-radius: 22px" in seg.styleSheet()
         finally:
             COLORS.update(prev_colors)
+    finally:
+        _close_window(win, qapp)
+
+
+def test_snake_extended_persists_peak_session_score_after_loss_restart_and_close(
+    qapp, tmp_path: Path
+):
+    import random
+    from games.base import GameEvent
+
+    # 1) GameHostWindow + ScoreStore directo: anotar, perder/reiniciar y cerrar
+    store = ScoreStore(path=tmp_path / "scores_peak.json")
+    game = SnakeGame(variant="extended", rng=random.Random(11))
+    game.close_internal_menu()
+    host = GameHostWindow(
+        game=game,
+        mode="sin_gestos",
+        profile_name="elena",
+        score_store=store,
+        variant="extended",
+    )
+    closed_events: list[tuple[str, int, str]] = []
+    host.game_closed.connect(lambda k, s, m: closed_events.append((k, s, m)))
+    try:
+        # Comer 3 manzanas normales (+30) y 1 manzana dorada (+40) => 70 pts
+        for _ in range(3):
+            hx, hy = game.snake[0]
+            game.food = (hx + 1, hy)
+            game.direction = (1, 0)
+            game.step()
+        hx, hy = game.snake[0]
+        game.golden_food = (hx + 1, hy)
+        game.golden_food_timer_s = 5.0
+        game.food = (0, 0)
+        game.direction = (1, 0)
+        game.step()
+        assert game.score == 70
+        assert game.best_session_score == 70
+
+        # Chocar contra el borde derecho para provocar game_over
+        game.direction = (1, 0)
+        while not game.game_over:
+            game.step()
+        assert game.game_over is True
+
+        # Reiniciar con A (pone game.score en 0) y anotar menos puntos (10) antes de reiniciar otra vez
+        game.handle_event(GameEvent("press", "A"))
+        assert game.game_over is False
+        assert game.score == 0
+        assert game.best_session_score == 70
+
+        hx, hy = game.snake[0]
+        game.food = (hx + 1, hy)
+        game.direction = (1, 0)
+        game.step()
+        assert game.score == 10
+
+        host._reset_game()
+        assert game.score == 0
+        assert host.best_session_score == 70
+    finally:
+        host.close()
+        host.deleteLater()
+        qapp.processEvents()
+
+    assert closed_events == [("snake", 70, "sin_gestos")]
+    assert store.get_high_score("snake", profile_name="elena", variant="extended") == 70
+    assert store.get_high_score("snake", profile_name="elena", variant="standard") == 0
+    hist_ext = store.get_history(profile_name="elena", variant="extended")
+    assert len(hist_ext) == 1
+    assert hist_ext[0]["score"] == 70
+
+    # 2) Flujo completo con MainWindow (ScoreStore + SQLite)
+    win = _make_window(tmp_path / "mw")
+    try:
+        win.set_no_gestures_mode(True)
+        win.set_game_variant("extended")
+        win._launch_minigame("snake", with_gestures=False)
+        mw_host = win._active_game_window
+        assert mw_host is not None
+        mw_game = mw_host.game
+        mw_game.close_internal_menu()
+
+        for _ in range(5):
+            hx, hy = mw_game.snake[0]
+            mw_game.food = (hx + 1, hy)
+            mw_game.direction = (1, 0)
+            mw_game.step()
+        assert mw_game.score == 50
+
+        # Perder, reiniciar (score = 0) y cerrar la ventana
+        mw_game.direction = (1, 0)
+        while not mw_game.game_over:
+            mw_game.step()
+        mw_game.handle_event(GameEvent("press", "Start"))
+        assert mw_game.score == 0
+
+        mw_host.close()
+        mw_host.deleteLater()
+        qapp.processEvents()
+
+        assert (
+            win.score_store.get_high_score(
+                "snake", profile_name=win._active_account.account_id, variant="extended"
+            )
+            == 50
+        )
+        rec_ext = win.repository.get_game_score(
+            win._active_user.id, "prototipo", "snake", variant="extended"
+        )
+        assert rec_ext is not None and rec_ext.high_score == 50
+        assert (
+            win.repository.get_game_score(
+                win._active_user.id, "prototipo", "snake", variant="standard"
+            )
+            is None
+        )
     finally:
         _close_window(win, qapp)

@@ -199,7 +199,7 @@ class GamesView(QWidget):
         self.variant_segment.setFixedHeight(44)
         self.variant_segment.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         seg_l = QHBoxLayout(self.variant_segment)
-        seg_l.setContentsMargins(2, 0, 2, 0)
+        seg_l.setContentsMargins(2, 2, 2, 2)
         seg_l.setSpacing(0)
 
         self.btn_variant_standard = QPushButton(
@@ -216,14 +216,13 @@ class GamesView(QWidget):
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-            btn.setMinimumHeight(44)
-            btn.setMaximumHeight(44)
+            btn.setFixedHeight(40)
             btn.setMinimumWidth(112)
             btn.setAccessibleName(acc_name)
             btn.setToolTip(f"Cambiar variante de sesión a {GAME_VARIANT_LABELS[v_key]}")
             btn.clicked.connect(lambda _chk=False, vk=v_key: self._on_variant_clicked(vk))
             self._variant_buttons[v_key] = btn
-            seg_l.addWidget(btn)
+            seg_l.addWidget(btn, alignment=Qt.AlignVCenter)
         vb_top.addWidget(self.variant_segment, alignment=Qt.AlignVCenter)
         vb_top.addStretch(1)
         vb_l.addLayout(vb_top)
@@ -1316,7 +1315,7 @@ class GamesView(QWidget):
         active_css = (
             f"QPushButton {{ background-color: {COLORS['accent']}; "
             f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
-            "border-radius: 20px; margin: 2px 0px; padding: 0px 18px; "
+            "border-radius: 20px; margin: 0px; padding: 0px 18px; "
             "font-size: 13px; font-weight: 700; min-height: 36px; max-height: 36px; outline: none; } "
             f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
             f"border-color: {COLORS['accent_hover']}; }} "
@@ -1325,7 +1324,7 @@ class GamesView(QWidget):
         idle_css = (
             f"QPushButton {{ background-color: transparent; "
             f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
-            "border-radius: 20px; margin: 2px 0px; padding: 0px 18px; "
+            "border-radius: 20px; margin: 0px; padding: 0px 18px; "
             "font-size: 13px; font-weight: 600; min-height: 36px; max-height: 36px; outline: none; } "
             f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
             f"border-color: {COLORS['border_strong']}; }} "

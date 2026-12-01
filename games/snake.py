@@ -89,6 +89,7 @@ class SnakeGame(BaseMiniGame):
         self._next_golden_threshold: int = self.GOLDEN_APPLE_MIN_APPLES
         self._accum_s: float = 0.0
         self._anim_time_s: float = 0.0
+        self.best_session_score: int = 0
 
         self._update_board_metadata()
         self.reset()
@@ -143,7 +144,12 @@ class SnakeGame(BaseMiniGame):
         self.close_internal_menu()
         self.reset()
 
+    def get_best_session_score(self) -> int:
+        """Retorna el puntaje máximo alcanzado durante la sesión actual."""
+        return max(int(getattr(self, "best_session_score", 0)), int(self.score))
+
     def reset(self) -> None:
+        self.best_session_score = self.get_best_session_score()
         cx, cy = self.cols // 2, self.rows // 2
         self.snake = deque([(cx, cy), (cx - 1, cy), (cx - 2, cy)])
         self.direction = (1, 0)
@@ -259,6 +265,7 @@ class SnakeGame(BaseMiniGame):
         self.snake.appendleft((nx, ny))
         if will_eat_normal:
             self.score += 10
+            self.best_session_score = max(self.best_session_score, self.score)
             if self.is_extended_variant():
                 self._normal_apples_since_golden += 1
                 if (
@@ -274,6 +281,7 @@ class SnakeGame(BaseMiniGame):
             self._spawn_food()
         elif will_eat_golden:
             self.score += self.GOLDEN_APPLE_POINTS
+            self.best_session_score = max(self.best_session_score, self.score)
             # Crecer +2 segmentos totales (1 al no hacer pop + 1 duplicando la cola)
             extra = max(0, self.GOLDEN_APPLE_GROWTH - 1)
             for _ in range(extra):
