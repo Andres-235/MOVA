@@ -13,9 +13,98 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 import functools
-from typing import Any, Literal
+import inspect
+from typing import Any, Callable, Literal, Optional
+import weakref
 
 PROTOTYPE_BUTTONS = ("Arriba", "Abajo", "Izquierda", "Derecha", "A", "Start")
+
+GAME_VARIANT_STANDARD: Literal["standard"] = "standard"
+GAME_VARIANT_EXTENDED: Literal["extended"] = "extended"
+GAME_VARIANT_VALUES: tuple[str, str] = (GAME_VARIANT_STANDARD, GAME_VARIANT_EXTENDED)
+GAME_VARIANT_LABELS: dict[str, str] = {
+    GAME_VARIANT_STANDARD: "Estándar",
+    GAME_VARIANT_EXTENDED: "Extendido",
+}
+
+_session_game_variant: str = GAME_VARIANT_STANDARD
+_session_variant_listeners: list[weakref.ref[Any]] = []
+
+
+def normalize_game_variant(variant: Optional[str]) -> Literal["standard", "extended"]:
+    """Normaliza cualquier valor de variante al conjunto interno `standard` | `extended`."""
+    raw = str(variant or "").strip().lower()
+    if raw in ("extended", "extendido"):
+        return GAME_VARIANT_EXTENDED
+    return GAME_VARIANT_STANDARD
+
+
+def get_session_game_variant() -> Literal["standard", "extended"]:
+    """Punto único de verdad en sesión (no persistente) de la variante de minijuegos."""
+    return (
+        GAME_VARIANT_EXTENDED
+        if _session_game_variant == GAME_VARIANT_EXTENDED
+        else GAME_VARIANT_STANDARD
+    )
+
+
+def _make_listener_ref(callback: Callable[[str], None]) -> weakref.ref[Any]:
+    if inspect.ismethod(callback):
+        return weakref.WeakMethod(callback)
+    return weakref.ref(callback)
+
+
+def subscribe_session_game_variant(callback: Callable[[str], None]) -> None:
+    """Suscribe un callback (vía referencia débil) a cambios de la variante en sesión."""
+    live: list[weakref.ref[Any]] = []
+    already = False
+    for ref in _session_variant_listeners:
+        cb = ref()
+        if cb is None:
+            continue
+        live.append(ref)
+        if cb == callback:
+            already = True
+    if not already:
+        live.append(_make_listener_ref(callback))
+    _session_variant_listeners[:] = live
+
+
+def unsubscribe_session_game_variant(callback: Callable[[str], None]) -> None:
+    """Elimina un callback previamente suscrito a cambios de variante en sesión."""
+    _session_variant_listeners[:] = [
+        ref
+        for ref in _session_variant_listeners
+        if (cb := ref()) is not None and cb != callback
+    ]
+
+
+def set_session_game_variant(variant: Optional[str]) -> Literal["standard", "extended"]:
+    """Actualiza la variante activa solo en memoria de sesión y notifica suscriptores."""
+    global _session_game_variant
+    normalized = normalize_game_variant(variant)
+    changed = normalized != _session_game_variant
+    _session_game_variant = normalized
+    if changed:
+        live: list[weakref.ref[Any]] = []
+        callbacks: list[Callable[[str], None]] = []
+        for ref in _session_variant_listeners:
+            cb = ref()
+            if cb is not None:
+                live.append(ref)
+                callbacks.append(cb)
+        _session_variant_listeners[:] = live
+        for cb in callbacks:
+            try:
+                cb(normalized)
+            except Exception:
+                pass
+    return normalized
+
+
+def reset_session_game_variant() -> Literal["standard", "extended"]:
+    """Restablece la variante de sesión a `"standard"` (valor inicial al arrancar)."""
+    return set_session_game_variant(GAME_VARIANT_STANDARD)
 
 
 @dataclass(frozen=True)
@@ -34,7 +123,11 @@ class BaseMiniGame(ABC):
     score_key: str = "minigame"
     controls_hint: str = "↑ ↓ ← → mover | Start pausa"
 
-    def __init__(self) -> None:
+    def __init__(self, variant: str = GAME_VARIANT_STANDARD) -> None:
+        pending = getattr(self, "_init_variant_override", None)
+        self.variant: str = normalize_game_variant(
+            pending if pending is not None else variant
+        )
         self.score: int = 0
         self.game_over: bool = False
         self.paused: bool = False
@@ -42,6 +135,36 @@ class BaseMiniGame(ABC):
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
+
+        orig_init = cls.__dict__.get("__init__")
+        if orig_init is not None and not getattr(orig_init, "_mova_variant_wrapped", False):
+            sig = inspect.signature(orig_init)
+            params = sig.parameters
+            accepts_variant = ("variant" in params) or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            if not accepts_variant:
+
+                @functools.wraps(orig_init)
+                def _wrapped_init(
+                    self: BaseMiniGame, *args: Any, **init_kwargs: Any
+                ) -> None:
+                    has_explicit = "variant" in init_kwargs
+                    variant_arg = init_kwargs.pop("variant", None)
+                    if has_explicit:
+                        self._init_variant_override = normalize_game_variant(variant_arg)
+                    try:
+                        orig_init(self, *args, **init_kwargs)
+                    finally:
+                        self.__dict__.pop("_init_variant_override", None)
+                    if has_explicit:
+                        self.variant = normalize_game_variant(variant_arg)
+                    elif not hasattr(self, "variant"):
+                        self.variant = GAME_VARIANT_STANDARD
+
+                setattr(_wrapped_init, "_mova_variant_wrapped", True)
+                cls.__init__ = _wrapped_init  # type: ignore[method-assign]
+
         orig_draw = cls.__dict__.get("draw")
         if (
             orig_draw is None

@@ -61,6 +61,12 @@ from database.repository import MovaRepository, UserRecord
 from emulator.launcher import RetroArchLauncher
 from emulator.retroarch import CONSOLE_EMULATOR_SPECS, RetroArchManager
 from games import MINIGAME_CATALOG, ScoreStore
+from games.base import (
+    GAME_VARIANT_STANDARD,
+    get_session_game_variant,
+    reset_session_game_variant,
+    set_session_game_variant,
+)
 from games.host_widget import GameHostWindow
 from input.manager import ActionState, get_foreground_window_pid
 from recognition.interfaces import FaceObservation
@@ -84,7 +90,7 @@ from ui.favorites_view import FavoritesView
 from ui.floating_overlay import FloatingCameraOverlay
 from ui.games_view import GamesView
 from ui.home_view import HomeView
-from ui.library_view import LibraryView
+from ui.library_view import GameLibraryCard, LibraryView
 from ui.play_config_dialog import TemporaryConfigPostDialog
 from ui.pretest.controller import AttemptCounterStore
 from ui.pretest.dialog import PreTestDialog, PreTestView
@@ -694,6 +700,8 @@ class MainWindow(QMainWindow):
             storage_path=self.library.attempt_counters_path
         )
 
+        # La variante de sesión SIEMPRE arranca en "standard" y no se persiste entre ejecuciones
+        reset_session_game_variant()
         self._no_gestures_mode: bool = False
         self._stats_enabled: bool = self.repository.get_app_setting("stats_enabled", "1") != "0"
         self._telemetry_enabled: bool = self.repository.get_app_setting("telemetry_enabled", "0") == "1"
@@ -710,6 +718,7 @@ class MainWindow(QMainWindow):
         self._minigame_with_gestures: bool = False
         self._active_minigame_id: str = ""
         self._active_minigame_title: str = ""
+        self._active_minigame_variant: str = GAME_VARIANT_STANDARD
         self._diagnostics_tester_active: bool = False
         self._activations_monitor_active: bool = False
         self._retroarch_launcher: Optional[RetroArchLauncher] = None
@@ -919,6 +928,7 @@ class MainWindow(QMainWindow):
         self.games_view.no_gestures_toggled.connect(self.set_no_gestures_mode)
         self.games_view.config_selected_requested.connect(self._on_profile_activated)
         self.games_view.favorite_toggled.connect(self._on_favorite_toggled)
+        self.games_view.variant_changed.connect(self.set_game_variant)
 
         # Consolas Retro
         self.retroarch_view.launch_rom_requested.connect(self._on_launch_rom_requested)
@@ -1042,27 +1052,31 @@ class MainWindow(QMainWindow):
             db_scores = self.repository.list_game_scores(user.id)
             if not db_scores:
                 return
-            raw = self.score_store._load_raw()
-            prof = raw.setdefault("profiles", {}).setdefault(user.username, {})
-            changed = False
             for rec in db_scores:
-                entry = prof.get(rec.game_id)
-                if entry is None:
-                    if int(rec.high_score) <= 0:
-                        continue
-                    entry = {
-                        "best_score": 0,
-                        "sessions_gestos": 0,
-                        "sessions_sin_gestos": 0,
-                    }
-                    prof[rec.game_id] = entry
-                if rec.high_score > int(entry.get("best_score", 0)):
-                    entry["best_score"] = int(rec.high_score)
-                    changed = True
-            if changed:
-                self.score_store._save_raw(raw)
+                if int(rec.high_score) <= 0:
+                    continue
+                self.score_store.sync_high_score(
+                    rec.game_id,
+                    int(rec.high_score),
+                    profile_name=user.username,
+                    variant=getattr(rec, "variant", GAME_VARIANT_STANDARD),
+                )
         except Exception:
             pass
+
+    def get_game_variant(self) -> str:
+        """Lee la variante de sesión activa desde el punto único de verdad."""
+        return get_session_game_variant()
+
+    def set_game_variant(self, variant: str) -> str:
+        """Actualiza la variante de sesión (no persistida) y sincroniza las vistas."""
+        normalized = set_session_game_variant(variant)
+        self.games_view.set_game_variant(normalized, emit=False)
+        self.games_view.refresh_scores()
+        self.library_view.set_game_variant(normalized)
+        for card in self.findChildren(GameLibraryCard):
+            card.set_variant(normalized)
+        return normalized
 
     def _sync_db_assignments_to_library(self, user: UserRecord) -> None:
         try:
@@ -2587,10 +2601,12 @@ class MainWindow(QMainWindow):
                 if self._active_profile is not None
                 else 600
             )
+            active_variant = self.get_game_variant()
+            self._active_minigame_variant = active_variant
             game = (
-                desc.factory(hold_confirm_ms=hold_ms)
+                desc.factory(hold_confirm_ms=hold_ms, variant=active_variant)
                 if desc.id == "tictactoe"
-                else desc.factory()
+                else desc.factory(variant=active_variant)
             )
 
             mode = "gestos" if with_gestures else "sin_gestos"
@@ -2609,6 +2625,7 @@ class MainWindow(QMainWindow):
                 hold_confirm_ms=hold_ms,
                 on_pause_changed=self.vision.set_game_paused,
                 gesture_labels=gesture_labels,
+                variant=active_variant,
                 parent=None,
             )
             host.game_closed.connect(self._on_game_closed)
@@ -3130,7 +3147,11 @@ class MainWindow(QMainWindow):
         if _score_key:
             try:
                 self.repository.record_game_score(
-                    self._active_user.id, "prototipo", _score_key, int(_score)
+                    self._active_user.id,
+                    "prototipo",
+                    _score_key,
+                    int(_score),
+                    variant=self._active_minigame_variant,
                 )
             except Exception:
                 pass
@@ -3403,6 +3424,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         try:
+            self.stats_view.apply_theme()
             self.stats_view.refresh()
         except Exception:
             pass

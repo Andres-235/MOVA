@@ -32,6 +32,15 @@ from PySide6.QtWidgets import (
 from catalog.consolas import get_controller_profile
 from emulator.retroarch import RetroArchStatus, RomEntry
 from games import MINIGAME_CATALOG, MiniGameDescriptor, ScoreStore
+from games.base import (
+    GAME_VARIANT_EXTENDED,
+    GAME_VARIANT_LABELS,
+    GAME_VARIANT_STANDARD,
+    get_session_game_variant,
+    normalize_game_variant,
+    set_session_game_variant,
+    subscribe_session_game_variant,
+)
 from recognition.library import ConfigurationLibrary
 from recognition.storage import CalibrationProfile
 from ui.theme.layout import (
@@ -82,6 +91,7 @@ class GamesView(QWidget):
     no_gestures_toggled = Signal(bool)
     config_selected_requested = Signal(object, object)        # (CalibrationProfile, Path)
     favorite_toggled = Signal(str, str)                       # (console_id, game_id)
+    variant_changed = Signal(str)                             # "standard" | "extended"
 
     def __init__(
         self,
@@ -94,6 +104,8 @@ class GamesView(QWidget):
         self._library: Optional[ConfigurationLibrary] = library
         self._game_cards: dict[str, GameCoverCard] = {}
         self._no_gestures: bool = False
+        self._active_variant: str = get_session_game_variant()
+        self._variant_buttons: dict[str, QPushButton] = {}
         self._active_profile_name: str = "default"
         self._active_account_id: str = "default"
         self._has_active_profile: bool = False
@@ -106,6 +118,7 @@ class GamesView(QWidget):
         self._avatar_guide_expanded: bool = False
         self._build_ui()
         self._select_game(self._selected_game_id)
+        subscribe_session_game_variant(self._on_session_variant_changed)
 
     def set_library(
         self, library: ConfigurationLibrary, account_id: str = "default"
@@ -166,6 +179,53 @@ class GamesView(QWidget):
         self.lbl_pretest_badge.setStyleSheet(tag_stylesheet("no"))
         hdr.addWidget(self.lbl_pretest_badge)
         cv.addLayout(hdr)
+
+        # Selector segmentado accesible de variante de sesión: Modo: Estándar | Extendido
+        self.variant_bar = QFrame(container)
+        self.variant_bar.setObjectName("gameVariantBar")
+        vb_l = QHBoxLayout(self.variant_bar)
+        vb_l.setContentsMargins(14, 8, 14, 8)
+        vb_l.setSpacing(12)
+
+        self.lbl_variant_mode = QLabel("Modo:", self.variant_bar)
+        vb_l.addWidget(self.lbl_variant_mode, alignment=Qt.AlignVCenter)
+
+        self.variant_segment = QFrame(self.variant_bar)
+        self.variant_segment.setObjectName("gameVariantSegment")
+        seg_l = QHBoxLayout(self.variant_segment)
+        seg_l.setContentsMargins(3, 3, 3, 3)
+        seg_l.setSpacing(4)
+
+        self.btn_variant_standard = QPushButton(
+            GAME_VARIANT_LABELS[GAME_VARIANT_STANDARD], self.variant_segment
+        )
+        self.btn_variant_extended = QPushButton(
+            GAME_VARIANT_LABELS[GAME_VARIANT_EXTENDED], self.variant_segment
+        )
+        for v_key, btn, acc_name in (
+            (GAME_VARIANT_STANDARD, self.btn_variant_standard, "Modo Estándar"),
+            (GAME_VARIANT_EXTENDED, self.btn_variant_extended, "Modo Extendido"),
+        ):
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.StrongFocus)
+            btn.setMinimumHeight(44)
+            btn.setMinimumWidth(112)
+            btn.setAccessibleName(acc_name)
+            btn.setToolTip(f"Cambiar variante de sesión a {GAME_VARIANT_LABELS[v_key]}")
+            btn.clicked.connect(lambda _chk=False, vk=v_key: self._on_variant_clicked(vk))
+            self._variant_buttons[v_key] = btn
+            seg_l.addWidget(btn)
+        vb_l.addWidget(self.variant_segment, alignment=Qt.AlignVCenter)
+
+        self.lbl_variant_help = QLabel(
+            "Se aplica a todos los minijuegos en esta sesión (récords separados).",
+            self.variant_bar,
+        )
+        self.lbl_variant_help.setWordWrap(False)
+        vb_l.addWidget(self.lbl_variant_help, stretch=1, alignment=Qt.AlignVCenter)
+        self._apply_variant_selector_styles()
+        cv.addWidget(self.variant_bar)
 
         # Banner de diagnóstico de entorno (oculto si todo OK)
         self.env_banner = QFrame(container)
@@ -545,6 +605,7 @@ class GamesView(QWidget):
         style_scroll_area(self._scroll, self._content)
         style_scroll_area(self._side_scroll, self._side_host)
         self._normalize_console_bar()
+        self._apply_variant_selector_styles()
         self._style_controller_diagram()
         self._lbl_filter.setStyleSheet(
             f"color: {COLORS['text_secondary']}; font-size: 13px; font-weight: 600;"
@@ -911,7 +972,9 @@ class GamesView(QWidget):
         self.lbl_side_inputs.setText(f"Entradas: {inputs_clean}" if inputs_clean else "")
 
         best = self.score_store.get_high_score(
-            desc.score_key, profile_name=self._active_account_id or "default"
+            desc.score_key,
+            profile_name=self._active_account_id or "default",
+            variant=self._active_variant,
         )
         self.lbl_side_score.setText(f"Récord: {best}")
 
@@ -1190,3 +1253,77 @@ class GamesView(QWidget):
     def _on_sens_changed(self, val: int) -> None:
         self.lbl_sens_val.setText(f"{val}%")
         self.sensitivity_changed.emit(round(val / 100.0, 2))
+
+    # ------------------------------------------------------------------
+    # Variante de sesión («Estándar» | «Extendido»)
+    # ------------------------------------------------------------------
+
+    def get_game_variant(self) -> str:
+        return self._active_variant
+
+    def set_game_variant(self, variant: str, *, emit: bool = False) -> str:
+        normalized = normalize_game_variant(variant)
+        changed = normalized != self._active_variant
+        self._active_variant = normalized
+        self._apply_variant_selector_styles()
+        self._render_side_panel()
+        if emit and changed:
+            self.variant_changed.emit(normalized)
+        return normalized
+
+    def _on_variant_clicked(self, variant: str) -> None:
+        normalized = set_session_game_variant(variant)
+        self._active_variant = normalized
+        self._apply_variant_selector_styles()
+        self._render_side_panel()
+        self.variant_changed.emit(normalized)
+
+    def _on_session_variant_changed(self, variant: str) -> None:
+        normalized = normalize_game_variant(variant)
+        if normalized == self._active_variant:
+            return
+        self._active_variant = normalized
+        self._apply_variant_selector_styles()
+        self._render_side_panel()
+
+    def _apply_variant_selector_styles(self) -> None:
+        self.variant_bar.setStyleSheet(
+            f"QFrame#gameVariantBar {{ background-color: {COLORS['bg_surface']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
+        )
+        self.variant_segment.setStyleSheet(
+            f"QFrame#gameVariantSegment {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
+        )
+        self.lbl_variant_mode.setStyleSheet(
+            f"color: {COLORS['text_primary']}; font-size: 13.5px; font-weight: 700; "
+            "border: none; background: transparent;"
+        )
+        self.lbl_variant_help.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; font-size: 12.5px; font-weight: 500; "
+            "border: none; background: transparent;"
+        )
+        active_css = (
+            f"QPushButton {{ background-color: {COLORS['accent']}; "
+            f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
+            "border-radius: 8px; padding: 6px 16px; font-size: 13.5px; font-weight: 700; "
+            "min-height: 44px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
+            f"border-color: {COLORS['accent_hover']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
+        )
+        idle_css = (
+            f"QPushButton {{ background-color: transparent; "
+            f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
+            "border-radius: 8px; padding: 6px 16px; font-size: 13.5px; font-weight: 600; "
+            "min-height: 44px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
+            f"border-color: {COLORS['border_strong']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        for v_key, btn in self._variant_buttons.items():
+            is_sel = v_key == self._active_variant
+            btn.blockSignals(True)
+            btn.setChecked(is_sel)
+            btn.blockSignals(False)
+            btn.setStyleSheet(active_css if is_sel else idle_css)

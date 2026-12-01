@@ -12,6 +12,7 @@ Al iniciar:
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -89,10 +90,11 @@ POSTGRES_SCHEMA_STATEMENTS: tuple[str, ...] = (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         console TEXT NOT NULL,
         game_id TEXT NOT NULL,
+        variant TEXT NOT NULL DEFAULT 'standard',
         high_score INTEGER NOT NULL DEFAULT 0,
         play_count INTEGER NOT NULL DEFAULT 0,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        UNIQUE (user_id, console, game_id)
+        UNIQUE (user_id, console, game_id, variant)
     )
     """,
     """
@@ -143,10 +145,11 @@ SQLITE_SCHEMA_STATEMENTS: tuple[str, ...] = (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         console TEXT NOT NULL,
         game_id TEXT NOT NULL,
+        variant TEXT NOT NULL DEFAULT 'standard',
         high_score INTEGER NOT NULL DEFAULT 0,
         play_count INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL,
-        UNIQUE (user_id, console, game_id)
+        UNIQUE (user_id, console, game_id, variant)
     )
     """,
     """
@@ -269,12 +272,80 @@ class DatabaseManager:
             try:
                 for stmt in statements:
                     cur.execute(stmt)
+                self._migrate_game_scores_variant(cur)
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
             finally:
                 cur.close()
+
+    def _migrate_game_scores_variant(self, cur: Any) -> None:
+        """Garantiza columna `variant DEFAULT 'standard'` y clave única `(user_id, console, game_id, variant)`."""
+        if self._backend == DatabaseBackend.POSTGRESQL:
+            cur.execute(
+                "ALTER TABLE game_scores ADD COLUMN IF NOT EXISTS variant TEXT NOT NULL DEFAULT 'standard'"
+            )
+            cur.execute(
+                "UPDATE game_scores SET variant = 'standard' "
+                "WHERE variant IS NULL OR TRIM(variant) = ''"
+            )
+            cur.execute(
+                "ALTER TABLE game_scores DROP CONSTRAINT IF EXISTS game_scores_user_id_console_game_id_key"
+            )
+            cur.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_game_scores_user_console_game_variant "
+                "ON game_scores (user_id, console, game_id, variant)"
+            )
+            return
+
+        # SQLite: migrar sin pérdida tablas existentes sin columna `variant` o con UNIQUE antiguo
+        cur.execute("PRAGMA table_info(game_scores)")
+        cols = {str(row[1]).lower() for row in cur.fetchall()}
+        cur.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'game_scores'"
+        )
+        row_sql = cur.fetchone()
+        table_sql = str(row_sql[0] or "") if row_sql else ""
+        has_variant_col = "variant" in cols
+        has_variant_unique = bool(
+            re.search(r"UNIQUE\s*\([^)]*\bvariant\b[^)]*\)", table_sql, re.IGNORECASE)
+        )
+        if has_variant_col and has_variant_unique:
+            return
+
+        cur.execute("DROP TABLE IF EXISTS game_scores__migrating")
+        cur.execute(
+            """
+            CREATE TABLE game_scores__migrating (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                console TEXT NOT NULL,
+                game_id TEXT NOT NULL,
+                variant TEXT NOT NULL DEFAULT 'standard',
+                high_score INTEGER NOT NULL DEFAULT 0,
+                play_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                UNIQUE (user_id, console, game_id, variant)
+            )
+            """
+        )
+        variant_expr = (
+            "COALESCE(NULLIF(TRIM(variant), ''), 'standard')"
+            if has_variant_col
+            else "'standard'"
+        )
+        cur.execute(
+            f"""
+            INSERT INTO game_scores__migrating (
+                id, user_id, console, game_id, variant, high_score, play_count, updated_at
+            )
+            SELECT id, user_id, console, game_id, {variant_expr}, high_score, play_count, updated_at
+            FROM game_scores
+            """
+        )
+        cur.execute("DROP TABLE game_scores")
+        cur.execute("ALTER TABLE game_scores__migrating RENAME TO game_scores")
 
     def _adapt_query(self, sql: str) -> str:
         if self._backend == DatabaseBackend.POSTGRESQL:

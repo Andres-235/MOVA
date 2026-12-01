@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -18,6 +19,13 @@ from PySide6.QtWidgets import (
 
 from database.repository import MovaRepository, UserRecord
 from games import MINIGAME_CATALOG, ScoreStore
+from games.base import (
+    GAME_VARIANT_EXTENDED,
+    GAME_VARIANT_LABELS,
+    GAME_VARIANT_STANDARD,
+    get_session_game_variant,
+    normalize_game_variant,
+)
 from ui.theme.layout import COLORS, LAYOUT, format_rom_title, style_scroll_area, tag_stylesheet
 
 
@@ -49,6 +57,8 @@ class StatsView(QWidget):
         self._repository: Optional[MovaRepository] = None
         self._user: Optional[UserRecord] = None
         self._stats_enabled: bool = True
+        self._variant_filter: str = "all"  # "all" | "standard" | "extended"
+        self._variant_filter_btns: dict[str, QPushButton] = {}
         self._gesture_counts: dict[str, int] = {}
         self._top_gesture_override: Optional[str] = None
         self._kpi_items: list[tuple[QLabel, QLabel, bool, bool]] = []
@@ -89,9 +99,44 @@ class StatsView(QWidget):
         cv.setContentsMargins(0, 0, 0, 0)
         cv.setSpacing(16)
 
+        hdr_row = QHBoxLayout()
+        hdr_row.setContentsMargins(0, 0, 0, 0)
+        hdr_row.setSpacing(12)
+
         lbl_h = QLabel("Estadísticas", container)
         lbl_h.setProperty("role", "hero")
-        cv.addWidget(lbl_h)
+        hdr_row.addWidget(lbl_h)
+        hdr_row.addStretch(1)
+
+        # Filtro segmentado por variante: Todas | Estándar | Extendido (por defecto Todas)
+        self._variant_filter_frame = QFrame(container)
+        self._variant_filter_frame.setObjectName("statsVariantFilter")
+        vf_lay = QHBoxLayout(self._variant_filter_frame)
+        vf_lay.setContentsMargins(3, 3, 3, 3)
+        vf_lay.setSpacing(4)
+
+        for key, label in (
+            ("all", "Todas"),
+            (GAME_VARIANT_STANDARD, GAME_VARIANT_LABELS[GAME_VARIANT_STANDARD]),
+            (GAME_VARIANT_EXTENDED, GAME_VARIANT_LABELS[GAME_VARIANT_EXTENDED]),
+        ):
+            btn = QPushButton(label, self._variant_filter_frame)
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.StrongFocus)
+            btn.setMinimumHeight(40)
+            btn.setMinimumWidth(92)
+            btn.setAccessibleName(f"Filtrar estadísticas: {label}")
+            btn.clicked.connect(lambda _chk=False, k=key: self.set_variant_filter(k))
+            self._variant_filter_btns[key] = btn
+            vf_lay.addWidget(btn)
+
+        self.btn_filter_all = self._variant_filter_btns["all"]
+        self.btn_filter_standard = self._variant_filter_btns[GAME_VARIANT_STANDARD]
+        self.btn_filter_extended = self._variant_filter_btns[GAME_VARIANT_EXTENDED]
+        hdr_row.addWidget(self._variant_filter_frame, alignment=Qt.AlignVCenter)
+        cv.addLayout(hdr_row)
+        self._apply_variant_filter_styles()
 
         self.lbl_disabled_notice = QLabel(
             "La recopilación local está desactivada en Ajustes.", container
@@ -235,8 +280,53 @@ class StatsView(QWidget):
             "border: none; background: transparent;"
         )
 
+    def _apply_variant_filter_styles(self) -> None:
+        self._variant_filter_frame.setStyleSheet(
+            f"QFrame#statsVariantFilter {{ background-color: {COLORS['bg_elevated']}; "
+            f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
+        )
+        active_css = (
+            f"QPushButton {{ background-color: {COLORS['accent']}; "
+            f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
+            "border-radius: 8px; padding: 6px 14px; font-size: 13px; font-weight: 700; "
+            "min-height: 36px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
+            f"border-color: {COLORS['accent_hover']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
+        )
+        idle_css = (
+            f"QPushButton {{ background-color: transparent; "
+            f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
+            "border-radius: 8px; padding: 6px 14px; font-size: 13px; font-weight: 600; "
+            "min-height: 36px; } "
+            f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
+            f"border-color: {COLORS['border_strong']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
+        )
+        for key, btn in self._variant_filter_btns.items():
+            is_sel = key == self._variant_filter
+            btn.blockSignals(True)
+            btn.setChecked(is_sel)
+            btn.blockSignals(False)
+            btn.setStyleSheet(active_css if is_sel else idle_css)
+
+    def get_variant_filter(self) -> str:
+        return self._variant_filter
+
+    def set_variant_filter(self, variant_filter: str) -> str:
+        raw = str(variant_filter or "all").strip().lower()
+        if raw in ("all", "todas", "todos"):
+            normalized = "all"
+        else:
+            normalized = normalize_game_variant(raw)
+        self._variant_filter = normalized
+        self._apply_variant_filter_styles()
+        self.refresh()
+        return normalized
+
     def apply_theme(self) -> None:
         style_scroll_area(self._scroll, self._content)
+        self._apply_variant_filter_styles()
         for lbl_val, lbl_cap, accent, compact_value in self._kpi_items:
             self._style_kpi_item(
                 lbl_val, lbl_cap, accent=accent, compact_value=compact_value
@@ -297,7 +387,10 @@ class StatsView(QWidget):
         if not clean:
             return
         self._gesture_counts[clean] = self._gesture_counts.get(clean, 0) + 1
-        summary = self.score_store.get_summary(self._account_id)
+        summary = self.score_store.get_summary(
+            self._account_id,
+            variant=None if self._variant_filter == "all" else self._variant_filter,
+        )
         self._update_top_gesture_kpi(summary)
         self._render_top_gestures(summary)
 
@@ -324,7 +417,11 @@ class StatsView(QWidget):
         return 0.0
 
     def _collect_gesture_counts(self, summary: dict) -> dict[str, int]:
-        counts: dict[str, int] = dict(self._gesture_counts)
+        include_live = (
+            self._variant_filter == "all"
+            or self._variant_filter == get_session_game_variant()
+        )
+        counts: dict[str, int] = dict(self._gesture_counts) if include_live else {}
         for info in summary.values():
             if not isinstance(info, dict):
                 continue
@@ -339,30 +436,28 @@ class StatsView(QWidget):
                 counts[top.strip()] = counts.get(top.strip(), 0) + 1
 
         try:
-            raw = self.score_store._load_raw()
-            prof_raw = raw.get("profiles", {}).get(self._account_id, {})
-            if isinstance(prof_raw, dict):
-                gmap = prof_raw.get("gesture_counts") or prof_raw.get("button_counts")
-                if isinstance(gmap, dict):
-                    for k, v in gmap.items():
-                        clean_k = str(k or "").strip()
-                        if clean_k and isinstance(v, (int, float)) and v > 0:
-                            counts[clean_k] = counts.get(clean_k, 0) + int(v)
+            if self._variant_filter == "all":
+                raw = self.score_store._load_raw()
+                prof_raw = raw.get("profiles", {}).get(self._account_id, {})
+                if isinstance(prof_raw, dict):
+                    gmap = prof_raw.get("gesture_counts") or prof_raw.get("button_counts")
+                    if isinstance(gmap, dict):
+                        for k, v in gmap.items():
+                            clean_k = str(k or "").strip()
+                            if clean_k and isinstance(v, (int, float)) and v > 0:
+                                counts[clean_k] = counts.get(clean_k, 0) + int(v)
             if not counts:
-                hist = raw.get("history") or raw.get("sessions") or []
-                if isinstance(hist, list):
-                    for item in hist:
-                        if not isinstance(item, dict):
-                            continue
-                        prof = str(item.get("profile_name") or item.get("profile") or "default")
-                        if prof != self._account_id:
-                            continue
-                        gmap = item.get("gesture_counts")
-                        if isinstance(gmap, dict):
-                            for k, v in gmap.items():
-                                clean_k = str(k or "").strip()
-                                if clean_k and isinstance(v, (int, float)) and v > 0:
-                                    counts[clean_k] = counts.get(clean_k, 0) + int(v)
+                hist = self.score_store.get_history(
+                    profile_name=self._account_id,
+                    variant=None if self._variant_filter == "all" else self._variant_filter,
+                )
+                for item in hist:
+                    gmap = item.get("gesture_counts")
+                    if isinstance(gmap, dict):
+                        for k, v in gmap.items():
+                            clean_k = str(k or "").strip()
+                            if clean_k and isinstance(v, (int, float)) and v > 0:
+                                counts[clean_k] = counts.get(clean_k, 0) + int(v)
         except Exception:
             pass
         return counts
@@ -377,7 +472,14 @@ class StatsView(QWidget):
         return best_label
 
     def _update_top_gesture_kpi(self, summary: Optional[dict] = None) -> None:
-        src = summary if summary is not None else self.score_store.get_summary(self._account_id)
+        src = (
+            summary
+            if summary is not None
+            else self.score_store.get_summary(
+                self._account_id,
+                variant=None if self._variant_filter == "all" else self._variant_filter,
+            )
+        )
         self.lbl_kpi_top_gesture.setText(self._resolve_top_gesture(src))
 
     @staticmethod
@@ -476,8 +578,10 @@ class StatsView(QWidget):
 
     def refresh(self) -> None:
         self.lbl_disabled_notice.setVisible(not self._stats_enabled)
+        self._apply_variant_filter_styles()
 
-        summary = self.score_store.get_summary(self._account_id)
+        active_variant = None if self._variant_filter == "all" else self._variant_filter
+        summary = self.score_store.get_summary(self._account_id, variant=active_variant)
         merged: dict[str, dict[str, float]] = {}
         display_titles: dict[str, str] = {}
         has_summary_duration: set[str] = set()
@@ -505,66 +609,72 @@ class StatsView(QWidget):
                 entry["play_seconds"] += secs
                 has_summary_duration.add(canon_key)
 
-        # Respaldo de historial solo para juegos sin `duration_s` ya acumulado en summary
+        # Respaldo de historial filtrado solo para juegos sin `duration_s` ya acumulado en summary
         try:
-            raw = self.score_store._load_raw()
-            hist = raw.get("history") or raw.get("sessions") or []
-            if isinstance(hist, list):
-                for item in hist:
-                    if not isinstance(item, dict):
-                        continue
-                    prof = str(item.get("profile_name") or item.get("profile") or "default")
-                    if prof != self._account_id:
-                        continue
-                    gkey = str(item.get("game_key") or item.get("game_id") or "")
-                    canon_key, disp_title = self._normalize_game_key(gkey)
-                    if not canon_key or canon_key in has_summary_duration:
-                        continue
-                    secs = self._extract_seconds_from_info(item)
-                    if secs <= 0.0:
-                        continue
-                    display_titles.setdefault(canon_key, disp_title)
-                    entry = merged.setdefault(
-                        canon_key,
-                        {
-                            "best_score": 0.0,
-                            "sessions_gestos": 0.0,
-                            "sessions_sin_gestos": 0.0,
-                            "play_seconds": 0.0,
-                        },
-                    )
-                    entry["play_seconds"] += secs
+            hist = self.score_store.get_history(
+                profile_name=self._account_id, variant=active_variant
+            )
+            for item in hist:
+                gkey = str(item.get("game_key") or item.get("game_id") or "")
+                canon_key, disp_title = self._normalize_game_key(gkey)
+                if not canon_key or canon_key in has_summary_duration:
+                    continue
+                secs = self._extract_seconds_from_info(item)
+                if secs <= 0.0:
+                    continue
+                display_titles.setdefault(canon_key, disp_title)
+                entry = merged.setdefault(
+                    canon_key,
+                    {
+                        "best_score": 0.0,
+                        "sessions_gestos": 0.0,
+                        "sessions_sin_gestos": 0.0,
+                        "play_seconds": 0.0,
+                    },
+                )
+                entry["play_seconds"] += secs
         except Exception:
             pass
 
         if self._repository is not None and self._user is not None:
             try:
-                for rec in self._repository.list_game_scores(self._user.id):
+                db_agg: dict[str, dict[str, float]] = {}
+                for rec in self._repository.list_game_scores(
+                    self._user.id, variant=active_variant
+                ):
                     canon_key, disp_title = self._normalize_game_key(rec.game_id)
                     if not canon_key:
                         continue
                     display_titles.setdefault(canon_key, disp_title)
-                    entry = merged.setdefault(
+                    agg = db_agg.setdefault(
                         canon_key,
-                        {
-                            "best_score": 0.0,
-                            "sessions_gestos": 0.0,
-                            "sessions_sin_gestos": 0.0,
-                            "play_seconds": 0.0,
-                        },
+                        {"high_score": 0.0, "play_count": 0.0, "play_seconds": 0.0},
                     )
-                    entry["best_score"] = max(entry["best_score"], float(int(rec.high_score)))
-                    total_local = int(entry["sessions_gestos"] + entry["sessions_sin_gestos"])
-                    if rec.play_count > total_local:
-                        entry["sessions_gestos"] += float(rec.play_count - total_local)
+                    agg["high_score"] = max(agg["high_score"], float(int(rec.high_score)))
+                    agg["play_count"] += float(int(rec.play_count))
                     rec_secs = float(
                         getattr(rec, "duration_s", 0.0)
                         or getattr(rec, "play_time_seconds", 0.0)
                         or getattr(rec, "total_seconds", 0.0)
                         or 0.0
                     )
-                    if rec_secs > entry["play_seconds"]:
-                        entry["play_seconds"] = rec_secs
+                    agg["play_seconds"] += rec_secs
+                for canon_key, agg in db_agg.items():
+                    entry = merged.setdefault(
+                        canon_key,
+                        {
+                            "best_score": 0.0,
+                            "sessions_gestos": 0.0,
+                            "sessions_sin_gestos": 0.0,
+                            "play_seconds": 0.0,
+                        },
+                    )
+                    entry["best_score"] = max(entry["best_score"], agg["high_score"])
+                    total_local = int(entry["sessions_gestos"] + entry["sessions_sin_gestos"])
+                    if int(agg["play_count"]) > total_local:
+                        entry["sessions_gestos"] += float(int(agg["play_count"]) - total_local)
+                    if agg["play_seconds"] > entry["play_seconds"]:
+                        entry["play_seconds"] = agg["play_seconds"]
             except Exception:
                 pass
 

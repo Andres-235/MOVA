@@ -24,7 +24,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .base import BaseMiniGame, GameEvent
+from .base import (
+    GAME_VARIANT_EXTENDED,
+    GAME_VARIANT_LABELS,
+    GAME_VARIANT_STANDARD,
+    BaseMiniGame,
+    GameEvent,
+    normalize_game_variant,
+)
 from .scores import ScoreStore
 
 _FALLBACK_DARK_COLORS: dict[str, str] = {
@@ -341,10 +348,20 @@ class GameHostWindow(QMainWindow):
         hold_confirm_ms: int = 600,
         on_pause_changed: Optional[Callable[[bool], None]] = None,
         gesture_labels: Optional[Mapping[str, str]] = None,
+        variant: Optional[str] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.game = game
+        self.variant: str = normalize_game_variant(
+            variant
+            if variant is not None
+            else getattr(game, "variant", GAME_VARIANT_STANDARD)
+        )
+        try:
+            self.game.variant = self.variant
+        except Exception:
+            pass
         self.mode = "sin_gestos" if mode == "sin_gestos" else "gestos"
         self.profile_name = profile_name
         self.score_store = score_store or ScoreStore()
@@ -386,7 +403,19 @@ class GameHostWindow(QMainWindow):
         )
         top_bar.addWidget(self.lbl_mode)
 
-        best = self.score_store.get_high_score(game.score_key, profile_name=profile_name)
+        colors = _theme_colors()
+        self.lbl_variant = QLabel(GAME_VARIANT_LABELS[self.variant])
+        self.lbl_variant.setStyleSheet(
+            f"background-color: {colors.get('accent_soft', 'rgba(10, 132, 255, 0.16)')}; "
+            f"color: {colors['accent']}; border: 1px solid {colors['accent']}; "
+            "padding: 5px 10px; border-radius: 10px; font-weight: 700; font-size: 12.5px;"
+        )
+        self.lbl_variant.setVisible(self.variant == GAME_VARIANT_EXTENDED)
+        top_bar.addWidget(self.lbl_variant)
+
+        best = self.score_store.get_high_score(
+            game.score_key, profile_name=profile_name, variant=self.variant
+        )
         self.lbl_best = QLabel(f"Récord: {best}")
         self.lbl_best.setStyleSheet(
             "color: #FBBF24; font-weight: 700; padding: 0 8px; font-size: 14px;"
@@ -496,7 +525,9 @@ class GameHostWindow(QMainWindow):
         best = max(
             score,
             self.score_store.get_high_score(
-                self.game.score_key, profile_name=self.profile_name
+                self.game.score_key,
+                profile_name=self.profile_name,
+                variant=self.variant,
             ),
         )
         self.lbl_best.setText(f"Récord: {best}")
@@ -548,6 +579,11 @@ class GameHostWindow(QMainWindow):
                 duration_s=duration_s,
                 gesture_counts=gesture_counts,
                 played_at=datetime.now().astimezone().isoformat(),
+                variant=self.variant,
             )
             self.game_closed.emit(self.game.score_key, self.game.score, self.mode)
         super().closeEvent(event)
+
+
+# Alias de compatibilidad para referencias externas
+GameHostWidget = GameHostWindow

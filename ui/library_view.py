@@ -24,6 +24,13 @@ from PySide6.QtWidgets import (
 from catalog.catalogo import VerificationStatus, get_console_catalog
 from emulator.retroarch import RETRO_CONSOLE_IDS, RomEntry
 from games import MINIGAME_CATALOG, ScoreStore
+from games.base import (
+    GAME_VARIANT_EXTENDED,
+    GAME_VARIANT_LABELS,
+    get_session_game_variant,
+    normalize_game_variant,
+    subscribe_session_game_variant,
+)
 from recognition.library import ConfigurationLibrary
 from ui.theme.layout import (
     COLORS,
@@ -437,6 +444,7 @@ class GameLibraryCard(QFrame):
         is_favorite: bool = False,
         playable: bool = True,
         view_mode: str = "grid",
+        variant: Optional[str] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -449,6 +457,9 @@ class GameLibraryCard(QFrame):
         self._is_favorite = bool(is_favorite)
         self._playable = bool(playable)
         self._view_mode = "list" if view_mode == "list" else "grid"
+        self._variant: str = normalize_game_variant(
+            variant if variant is not None else get_session_game_variant()
+        )
         self._console_color = get_console_color(console_id)
         self._console_name = CONSOLE_DISPLAY_TITLES.get(console_id, console_id.upper())
 
@@ -467,6 +478,8 @@ class GameLibraryCard(QFrame):
 
         self._build_ui()
         self.apply_theme()
+        self._update_variant_chip()
+        subscribe_session_game_variant(self.set_variant)
 
     def _build_ui(self) -> None:
         outer = QHBoxLayout(self)
@@ -504,6 +517,14 @@ class GameLibraryCard(QFrame):
         self._lbl_status_chip.setFixedHeight(25)
         self._lbl_status_chip.setAlignment(Qt.AlignCenter)
         self._lbl_status_chip.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+        # Píldora discreta «Extendido» visible en minijuegos cuando la variante de sesión es extended
+        self._lbl_variant_chip = QLabel(GAME_VARIANT_LABELS[GAME_VARIANT_EXTENDED], body)
+        self._lbl_variant_chip.setObjectName("gameVariantChip")
+        self._lbl_variant_chip.setFixedHeight(25)
+        self._lbl_variant_chip.setAlignment(Qt.AlignCenter)
+        self._lbl_variant_chip.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._lbl_variant_chip.setVisible(False)
 
         # Metadato útil de actividad
         self._lbl_activity = QLabel(self._activity_text, body)
@@ -557,6 +578,7 @@ class GameLibraryCard(QFrame):
             top_meta.addWidget(self._lbl_title)
             top_meta.addWidget(self._lbl_console_chip)
             top_meta.addWidget(self._lbl_status_chip)
+            top_meta.addWidget(self._lbl_variant_chip)
             top_meta.addStretch(1)
             mid.addLayout(top_meta)
             mid.addWidget(self._lbl_activity)
@@ -578,12 +600,13 @@ class GameLibraryCard(QFrame):
             r1.addWidget(self.btn_favorite, alignment=Qt.AlignTop | Qt.AlignRight)
             col.addLayout(r1)
 
-            # Fila 2: Píldoras uniformes (consola discreta + estado)
+            # Fila 2: Píldoras uniformes (consola discreta + estado + variante si aplica)
             r2 = QHBoxLayout()
             r2.setContentsMargins(0, 0, 0, 0)
             r2.setSpacing(6)
             r2.addWidget(self._lbl_console_chip)
             r2.addWidget(self._lbl_status_chip)
+            r2.addWidget(self._lbl_variant_chip)
             r2.addStretch(1)
             col.addLayout(r2)
 
@@ -605,6 +628,17 @@ class GameLibraryCard(QFrame):
     def set_activity_text(self, text: str) -> None:
         self._activity_text = (text or "").strip() or "Sin partidas aún"
         self._lbl_activity.setText(self._activity_text)
+
+    def set_variant(self, variant: str) -> None:
+        self._variant = normalize_game_variant(variant)
+        self._update_variant_chip()
+
+    def _update_variant_chip(self) -> None:
+        show_chip = (
+            self.console_id == "prototipo"
+            and self._variant == GAME_VARIANT_EXTENDED
+        )
+        self._lbl_variant_chip.setVisible(show_chip)
 
     def set_favorite(self, is_favorite: bool) -> None:
         self._is_favorite = bool(is_favorite)
@@ -658,6 +692,13 @@ class GameLibraryCard(QFrame):
             "min-height: 24px; max-height: 26px; font-size: 12px; font-weight: 600;"
         )
         self._lbl_status_chip.setStyleSheet(tag_stylesheet(self._status_kind))
+        self._lbl_variant_chip.setStyleSheet(
+            f"background-color: {COLORS['accent_soft']}; "
+            f"color: {COLORS['accent']}; "
+            f"border: 1px solid {hex_to_rgba(COLORS['accent'], 0.42)}; "
+            "border-radius: 12px; padding: 0px 8px; "
+            "min-height: 24px; max-height: 26px; font-size: 11.5px; font-weight: 700;"
+        )
         self._lbl_activity.setStyleSheet(
             f"color: {COLORS['text_muted']}; font-size: 12px; font-weight: 500; "
             "border: none; background: transparent;"
@@ -933,6 +974,11 @@ class LibraryView(QWidget):
             badge.setStyleSheet(tag_stylesheet(kind))
         for card in self._cards:
             card.apply_theme()
+
+    def set_game_variant(self, variant: str) -> None:
+        normalized = normalize_game_variant(variant)
+        for card in self._cards:
+            card.set_variant(normalized)
 
     def set_library(
         self, library: ConfigurationLibrary, account_id: str = "default"

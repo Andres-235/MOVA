@@ -121,6 +121,7 @@ class GameScoreRecord:
     high_score: int
     play_count: int
     updated_at: str
+    variant: str = "standard"
 
 
 class MovaRepository:
@@ -660,20 +661,27 @@ class MovaRepository:
     # Récords y conteo de partidas (`game_scores`)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _normalize_variant(variant: Optional[str]) -> str:
+        raw = str(variant or "").strip().lower()
+        return "extended" if raw in ("extended", "extendido") else "standard"
+
     def record_game_score(
         self,
         user_id: int,
         console: str,
         game_id: str,
         score: int,
+        variant: str = "standard",
     ) -> GameScoreRecord:
         cid = console.strip().lower()
         gid = str(game_id).strip()
+        var = self._normalize_variant(variant)
         now = _utc_now_iso()
         existing = self.db.fetchone(
             "SELECT id, high_score, play_count FROM game_scores "
-            "WHERE user_id = ? AND console = ? AND game_id = ?",
-            (int(user_id), cid, gid),
+            "WHERE user_id = ? AND console = ? AND game_id = ? AND variant = ?",
+            (int(user_id), cid, gid, var),
         )
         if existing is not None:
             sid = int(existing[0])
@@ -687,9 +695,9 @@ class MovaRepository:
             new_high = max(0, int(score))
             new_count = 1
             sid = self.db.execute_insert(
-                "INSERT INTO game_scores (user_id, console, game_id, high_score, play_count, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (int(user_id), cid, gid, new_high, new_count, now),
+                "INSERT INTO game_scores (user_id, console, game_id, variant, high_score, play_count, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (int(user_id), cid, gid, var, new_high, new_count, now),
             )
         return GameScoreRecord(
             id=sid,
@@ -699,15 +707,21 @@ class MovaRepository:
             high_score=new_high,
             play_count=new_count,
             updated_at=now,
+            variant=var,
         )
 
     def get_game_score(
-        self, user_id: int, console: str, game_id: str
+        self,
+        user_id: int,
+        console: str,
+        game_id: str,
+        variant: str = "standard",
     ) -> Optional[GameScoreRecord]:
+        var = self._normalize_variant(variant)
         row = self.db.fetchone(
-            "SELECT id, user_id, console, game_id, high_score, play_count, updated_at "
-            "FROM game_scores WHERE user_id = ? AND console = ? AND game_id = ?",
-            (int(user_id), console.strip().lower(), str(game_id).strip()),
+            "SELECT id, user_id, console, game_id, high_score, play_count, updated_at, variant "
+            "FROM game_scores WHERE user_id = ? AND console = ? AND game_id = ? AND variant = ?",
+            (int(user_id), console.strip().lower(), str(game_id).strip(), var),
         )
         if row is None:
             return None
@@ -719,23 +733,29 @@ class MovaRepository:
             high_score=int(row[4]),
             play_count=int(row[5]),
             updated_at=str(row[6]),
+            variant=self._normalize_variant(row[7]),
         )
 
     def list_game_scores(
-        self, user_id: int, console: Optional[str] = None
+        self,
+        user_id: int,
+        console: Optional[str] = None,
+        variant: Optional[str] = None,
     ) -> list[GameScoreRecord]:
+        clauses = ["user_id = ?"]
+        params: list[Any] = [int(user_id)]
         if console is not None:
-            rows = self.db.fetchall(
-                "SELECT id, user_id, console, game_id, high_score, play_count, updated_at "
-                "FROM game_scores WHERE user_id = ? AND console = ?",
-                (int(user_id), console.strip().lower()),
-            )
-        else:
-            rows = self.db.fetchall(
-                "SELECT id, user_id, console, game_id, high_score, play_count, updated_at "
-                "FROM game_scores WHERE user_id = ?",
-                (int(user_id),),
-            )
+            clauses.append("console = ?")
+            params.append(console.strip().lower())
+        if variant is not None and str(variant).strip().lower() not in ("", "all", "todas", "todos"):
+            clauses.append("variant = ?")
+            params.append(self._normalize_variant(variant))
+        where_sql = " AND ".join(clauses)
+        rows = self.db.fetchall(
+            "SELECT id, user_id, console, game_id, high_score, play_count, updated_at, variant "
+            f"FROM game_scores WHERE {where_sql}",
+            tuple(params),
+        )
         return [
             GameScoreRecord(
                 id=int(r[0]),
@@ -745,6 +765,7 @@ class MovaRepository:
                 high_score=int(r[4]),
                 play_count=int(r[5]),
                 updated_at=str(r[6]),
+                variant=self._normalize_variant(r[7]),
             )
             for r in rows
         ]
