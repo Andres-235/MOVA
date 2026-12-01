@@ -366,6 +366,7 @@ class GameHostWindow(QMainWindow):
         self.profile_name = profile_name
         self.score_store = score_store or ScoreStore()
         self._on_pause_changed = on_pause_changed
+        self._vision_pause_notified: bool = False
         self._closed_emitted = False
         self._session_started_mono: float = time.monotonic()
         self._gesture_labels: dict[str, str] = {
@@ -518,7 +519,20 @@ class GameHostWindow(QMainWindow):
 
     def _handle_pause_changed(self, paused: bool) -> None:
         if self._on_pause_changed is not None:
-            self._on_pause_changed(paused)
+            # En modo Extendido con menú de pausa navegable activo, evitar notificar
+            # game_paused=True al servicio de visión para permitir gestos ↑, ↓ y A.
+            # En modo Estándar se mantiene intacto el bloqueo R10.17 (solo Start).
+            if (
+                paused
+                and self.variant == GAME_VARIANT_EXTENDED
+                and self.game.is_pause_menu_active()
+            ):
+                if self._vision_pause_notified:
+                    self._vision_pause_notified = False
+                    self._on_pause_changed(False)
+            else:
+                self._vision_pause_notified = bool(paused)
+                self._on_pause_changed(bool(paused))
         self.pause_changed.emit(paused)
 
     def _handle_score_changed(self, score: int) -> None:
@@ -562,6 +576,7 @@ class GameHostWindow(QMainWindow):
         # Asegurar que el motor de visión nunca quede en estado pausado al cerrar la partida
         if self._on_pause_changed is not None:
             try:
+                self._vision_pause_notified = False
                 self._on_pause_changed(False)
             except Exception:
                 pass

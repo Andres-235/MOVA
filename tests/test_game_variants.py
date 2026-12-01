@@ -777,3 +777,330 @@ def test_snake_extended_menu_navigation_pause_and_golden_apple(qapp):
     assert game.in_internal_menu is False
     assert game.score == 0
     assert (game.cols, game.rows) == (32, 22)
+
+
+# ---------------------------------------------------------------------------
+# 9. Gestos en pausa extendida, enfriamiento 400 ms, guarda de A, confirmación
+#    doble de reinicio y selector en píldora
+# ---------------------------------------------------------------------------
+
+
+def test_paused_gesture_routing_allows_extended_menu_and_blocks_standard(
+    qapp, tmp_path: Path
+):
+    from input.manager import ActionManager, ActionManagerConfig
+    from input.sendinput_sink import DryRunInputSink
+    from recognition.interfaces import ClassificationResult
+
+    def _run_gesture_frame(
+        mgr: ActionManager,
+        host: GameHostWindow,
+        scores: dict[str, float],
+        ts_ms: int,
+    ):
+        state = mgr.update(
+            ClassificationResult(scores=scores, in_deadzone=False),
+            face_detected=True,
+            now_ms=ts_ms,
+        )
+        for btn in state.newly_pressed:
+            host.canvas.dispatch_button("press", btn)
+        for btn in state.newly_released:
+            host.canvas.dispatch_button("release", btn)
+        return state
+
+    cfg = ActionManagerConfig(
+        sensitivity_threshold=0.5,
+        debounce_frames=1,
+        release_debounce_frames=1,
+        hold_confirm_ms=400,
+    )
+
+    # --- Variante Estándar: R10.17 intacto (pausa bloquea ↑, ↓ y A; solo pasa Start) ---
+    sink_std = DryRunInputSink()
+    mgr_std = ActionManager(sink=sink_std, config=cfg)
+    game_std = SnakeGame(variant="standard")
+    host_std = GameHostWindow(
+        game=game_std,
+        mode="gestos",
+        score_store=ScoreStore(path=tmp_path / "scores_std.json"),
+        hold_confirm_ms=400,
+        on_pause_changed=mgr_std.set_paused,
+        variant="standard",
+    )
+    try:
+        # Pausar con Start
+        _run_gesture_frame(mgr_std, host_std, {"Start": 0.9}, 100)
+        _run_gesture_frame(mgr_std, host_std, {}, 150)
+        assert game_std.paused is True
+        assert game_std.is_pause_menu_active() is False
+        assert mgr_std.paused is True
+
+        # Intentar gestos ↑, ↓ y A estando pausado en estándar: descartados por ActionManager (R10.17)
+        st_down = _run_gesture_frame(mgr_std, host_std, {"Abajo": 0.95}, 300)
+        st_up = _run_gesture_frame(mgr_std, host_std, {"Arriba": 0.95}, 400)
+        st_a = _run_gesture_frame(mgr_std, host_std, {"A": 0.95}, 500)
+        assert st_down.newly_pressed == ()
+        assert st_up.newly_pressed == ()
+        assert st_a.newly_pressed == ()
+        assert game_std.paused is True
+
+        # Solo Start despausa
+        st_start = _run_gesture_frame(mgr_std, host_std, {"Start": 0.95}, 700)
+        assert "Start" in st_start.newly_pressed
+        assert game_std.paused is False
+        assert mgr_std.paused is False
+    finally:
+        host_std.close()
+        host_std.deleteLater()
+        qapp.processEvents()
+
+    # --- Variante Extendido: el servicio de visión NO bloquea ↑, ↓ ni A en pausa navegable ---
+    sink_ext = DryRunInputSink()
+    mgr_ext = ActionManager(sink=sink_ext, config=cfg)
+    game_ext = SnakeGame(variant="extended", hold_confirm_ms=400)
+    # Salir del menú interno para entrar en partida activa
+    game_ext.close_internal_menu()
+    host_ext = GameHostWindow(
+        game=game_ext,
+        mode="gestos",
+        score_store=ScoreStore(path=tmp_path / "scores_ext.json"),
+        hold_confirm_ms=400,
+        on_pause_changed=mgr_ext.set_paused,
+        variant="extended",
+    )
+    try:
+        # Pausar con Start
+        _run_gesture_frame(mgr_ext, host_ext, {"Start": 0.9}, 100)
+        _run_gesture_frame(mgr_ext, host_ext, {}, 150)
+        assert game_ext.paused is True
+        assert game_ext.is_pause_menu_active() is True
+        assert mgr_ext.paused is False
+        assert game_ext.get_active_menu_index() == 0
+
+        # Gesto ↓ mueve la selección del menú de pausa (0 -> 1)
+        st_down = _run_gesture_frame(mgr_ext, host_ext, {"Abajo": 0.95}, 300)
+        assert "Abajo" in st_down.newly_pressed
+        assert game_ext.get_active_menu_index() == 1
+        _run_gesture_frame(mgr_ext, host_ext, {}, 350)
+
+        # Esperar >= 400 ms y gesto ↑ vuelve a 0 (Continuar partida)
+        game_ext.update(0.45)
+        st_up = _run_gesture_frame(mgr_ext, host_ext, {"Arriba": 0.95}, 850)
+        assert "Arriba" in st_up.newly_pressed
+        assert game_ext.get_active_menu_index() == 0
+        _run_gesture_frame(mgr_ext, host_ext, {}, 900)
+
+        # Mantener gesto A confirma "Continuar partida"
+        st_a = _run_gesture_frame(mgr_ext, host_ext, {"A": 0.95}, 1000)
+        assert "A" in st_a.newly_pressed
+        game_ext.update(0.45)
+        assert game_ext.paused is False
+        _run_gesture_frame(mgr_ext, host_ext, {}, 1500)
+
+        # Start sigue reanudando directamente incluso estando sobre otra opción
+        _run_gesture_frame(mgr_ext, host_ext, {"Start": 0.95}, 1600)
+        _run_gesture_frame(mgr_ext, host_ext, {}, 1650)
+        assert game_ext.paused is True
+        _run_gesture_frame(mgr_ext, host_ext, {"Abajo": 0.95}, 1700)
+        _run_gesture_frame(mgr_ext, host_ext, {}, 1750)
+        assert game_ext.get_active_menu_index() == 1
+        _run_gesture_frame(mgr_ext, host_ext, {"Start": 0.95}, 1850)
+        assert game_ext.paused is False
+        assert game_ext.in_internal_menu is False
+    finally:
+        host_ext.close()
+        host_ext.deleteLater()
+        qapp.processEvents()
+
+
+def test_extended_pause_edge_navigation_and_400ms_cooldown():
+    from games.base import GameEvent
+
+    game = SnakeGame(variant="extended", hold_confirm_ms=500)
+    game.close_internal_menu()
+    game.handle_event(GameEvent("press", "Start"))
+    assert game.is_pause_menu_active() is True
+    assert game.get_active_menu_index() == 0
+
+    # Gesto mantenido (múltiples press sin release) mueve SOLO una opción aunque pase tiempo
+    game.handle_event(GameEvent("press", "Abajo"))
+    assert game.get_active_menu_index() == 1
+    game.update(0.50)
+    game.handle_event(GameEvent("press", "Abajo"))
+    game.handle_event(GameEvent("press", "Abajo"))
+    assert game.get_active_menu_index() == 1
+
+    # Soltar y volver a activar antes de 400 ms desde el último paso NO mueve
+    game.handle_event(GameEvent("release", "Abajo"))
+    # Nuevo paso tras >= 400 ms sí mueve (1 -> 2)
+    game.handle_event(GameEvent("press", "Abajo"))
+    assert game.get_active_menu_index() == 2
+    game.handle_event(GameEvent("release", "Abajo"))
+
+    # Intento a los 200 ms (< 400 ms): bloqueado por enfriamiento
+    game.update(0.20)
+    game.handle_event(GameEvent("press", "Abajo"))
+    assert game.get_active_menu_index() == 2
+    game.handle_event(GameEvent("release", "Abajo"))
+
+    # Intento al completar 420 ms (>= 400 ms): avanza exactamente una opción (2 -> 0)
+    game.update(0.22)
+    game.handle_event(GameEvent("press", "Abajo"))
+    assert game.get_active_menu_index() == 0
+    game.handle_event(GameEvent("release", "Abajo"))
+
+    # Igual con Arriba: < 400 ms bloqueado, >= 400 ms retrocede una opción (0 -> 2)
+    game.update(0.30)
+    game.handle_event(GameEvent("press", "Arriba"))
+    assert game.get_active_menu_index() == 0
+    game.handle_event(GameEvent("release", "Arriba"))
+    game.update(0.15)
+    game.handle_event(GameEvent("press", "Arriba"))
+    assert game.get_active_menu_index() == 2
+
+
+def test_extended_pause_a_guard_on_open_and_after_exit():
+    from games.base import GameEvent
+    from games.tictactoe import TicTacToeGame
+
+    game = TicTacToeGame(variant="extended", hold_confirm_ms=500)
+    assert game.paused is False
+
+    # Mantener A ANTES de abrir el menú de pausa
+    game.handle_event(GameEvent("press", "A"))
+    game.handle_event(GameEvent("press", "Start"))
+    assert game.is_pause_menu_active() is True
+    assert game.get_active_menu_index() == 0  # Continuar partida
+
+    # Aunque pase > hold_confirm_ms y lleguen ticks/set_hold_state, NO confirma sin soltar A
+    game.update(0.80)
+    game.set_hold_state("A", 900, hold_confirm_ms=500)
+    assert game.paused is True
+    assert game._menu_hold_progress == 0.0
+
+    # Soltar A y volver a mantenerla ahora sí confirma "Continuar partida"
+    game.handle_event(GameEvent("release", "A"))
+    game.handle_event(GameEvent("press", "A"))
+    game.update(0.25)
+    assert game.paused is True
+    game.update(0.30)
+    assert game.paused is False
+
+    # Al salir del menú mientras A sigue presionada, A queda ignorada dentro del juego hasta soltarla
+    game.handle_event(GameEvent("press", "A"))
+    game.set_hold_state("A", 900, hold_confirm_ms=500)
+    game.update(0.80)
+    assert all(cell == "" for row in game.board for cell in row)
+
+    # Tras soltar A y volver a mantenerla, ya actúa con normalidad dentro del juego
+    game.handle_event(GameEvent("release", "A"))
+    game.handle_event(GameEvent("press", "A"))
+    game.set_hold_state("A", 600, hold_confirm_ms=500)
+    game.update(0.10)
+    assert any(cell == "X" for row in game.board for cell in row)
+
+
+def test_extended_pause_restart_requires_double_confirmation(qapp):
+    from PySide6.QtGui import QImage, QPainter
+    from games.base import GameEvent
+
+    game = SnakeGame(variant="extended", hold_confirm_ms=400)
+    game.close_internal_menu()
+    game.score = 120
+
+    # Abrir pausa y navegar hasta "Reiniciar partida" respetando flanco y >= 400 ms
+    game.handle_event(GameEvent("press", "Start"))
+    assert game.is_pause_menu_active() is True
+    game.handle_event(GameEvent("press", "Abajo"))  # 0 -> 1 (change_mode)
+    game.handle_event(GameEvent("release", "Abajo"))
+    game.update(0.45)
+    game.handle_event(GameEvent("press", "Abajo"))  # 1 -> 2 (restart)
+    game.handle_event(GameEvent("release", "Abajo"))
+    assert game.get_active_menu_index() == 2
+
+    # Confirmar "Reiniciar partida" manteniendo A abre "¿Seguro?" (No / Sí, foco en No)
+    game.handle_event(GameEvent("press", "A"))
+    game.update(0.45)
+    assert game.paused is True
+    assert game.score == 120
+    assert game.is_restart_confirm_active() is True
+    confirm_opts = game.get_pause_menu_options()
+    assert [(o.id, o.label) for o in confirm_opts] == [("no", "No"), ("yes", "Sí")]
+    assert game.get_active_menu_index() == 0  # Foco inicial en No
+
+    # Seguir manteniendo A al entrar en "¿Seguro?" NO confirma "No" hasta soltarla
+    game.update(0.60)
+    assert game.is_restart_confirm_active() is True
+
+    # Dibujar la tarjeta "¿Seguro?" sin errores
+    img = QImage(640, 480, QImage.Format_ARGB32)
+    painter = QPainter(img)
+    game.draw(painter, 640, 480)
+    painter.end()
+
+    # Confirmar "No" vuelve al menú de pausa sin reiniciar
+    game.handle_event(GameEvent("release", "A"))
+    game.handle_event(GameEvent("press", "A"))
+    game.update(0.45)
+    assert game.is_restart_confirm_active() is False
+    assert game.paused is True
+    assert game.score == 120
+
+    # Volver a elegir "Reiniciar partida", mover a "Sí" y confirmar con A -> reinicia
+    game.handle_event(GameEvent("release", "A"))
+    game.handle_event(GameEvent("press", "A"))
+    game.update(0.45)
+    assert game.is_restart_confirm_active() is True
+    assert game.get_active_menu_index() == 0
+    game.handle_event(GameEvent("release", "A"))
+
+    game.handle_event(GameEvent("press", "Abajo"))  # No (0) -> Sí (1)
+    game.handle_event(GameEvent("release", "Abajo"))
+    assert game.get_active_menu_index() == 1
+    game.handle_event(GameEvent("press", "A"))
+    game.update(0.45)
+    assert game.paused is False
+    assert game.is_restart_confirm_active() is False
+    assert game.score == 0
+
+
+def test_variant_pill_selector_geometry_focus_and_help_layout(qapp, tmp_path: Path):
+    from PySide6.QtWidgets import QSizePolicy, QVBoxLayout
+
+    win = _make_window(tmp_path)
+    try:
+        gv = win.games_view
+        seg = gv.variant_segment
+        assert seg.height() == 44 or seg.maximumHeight() == 44
+        assert seg.sizePolicy().horizontalPolicy() in (
+            QSizePolicy.Fixed,
+            QSizePolicy.Maximum,
+        )
+        assert seg.layout().spacing() == 0
+        assert "border-radius: 22px" in seg.styleSheet()
+
+        for btn in (gv.btn_variant_standard, gv.btn_variant_extended):
+            assert btn.focusPolicy() == Qt.FocusPolicy.TabFocus
+            assert btn.minimumHeight() == 44
+            assert "border-radius: 20px" in btn.styleSheet()
+
+        # Texto de ayuda debajo del selector con wordWrap activado
+        assert isinstance(gv.variant_bar.layout(), QVBoxLayout)
+        assert gv.lbl_variant_help.wordWrap() is True
+
+        # Verificar preservación en temas Claro y Oscuro usando COLORS[...]
+        prev_colors = dict(COLORS)
+        try:
+            COLORS.update(LIGHT_COLORS)
+            gv.apply_theme()
+            assert LIGHT_COLORS["accent"] in gv.btn_variant_standard.styleSheet()
+            assert "border-radius: 22px" in seg.styleSheet()
+            COLORS.update(DARK_COLORS)
+            gv.apply_theme()
+            assert DARK_COLORS["accent"] in gv.btn_variant_standard.styleSheet()
+            assert "border-radius: 22px" in seg.styleSheet()
+        finally:
+            COLORS.update(prev_colors)
+    finally:
+        _close_window(win, qapp)

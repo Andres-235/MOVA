@@ -180,22 +180,27 @@ class GamesView(QWidget):
         hdr.addWidget(self.lbl_pretest_badge)
         cv.addLayout(hdr)
 
-        # Selector segmentado accesible de variante de sesión: Modo: Estándar | Extendido
+        # Selector segmentado accesible en píldora de variante de sesión: Modo: Estándar | Extendido
         self.variant_bar = QFrame(container)
         self.variant_bar.setObjectName("gameVariantBar")
-        vb_l = QHBoxLayout(self.variant_bar)
-        vb_l.setContentsMargins(12, 5, 12, 5)
-        vb_l.setSpacing(10)
+        vb_l = QVBoxLayout(self.variant_bar)
+        vb_l.setContentsMargins(14, 10, 14, 10)
+        vb_l.setSpacing(6)
+
+        vb_top = QHBoxLayout()
+        vb_top.setContentsMargins(0, 0, 0, 0)
+        vb_top.setSpacing(10)
 
         self.lbl_variant_mode = QLabel("Modo:", self.variant_bar)
-        vb_l.addWidget(self.lbl_variant_mode, alignment=Qt.AlignVCenter)
+        vb_top.addWidget(self.lbl_variant_mode, alignment=Qt.AlignVCenter)
 
         self.variant_segment = QFrame(self.variant_bar)
         self.variant_segment.setObjectName("gameVariantSegment")
         self.variant_segment.setFixedHeight(44)
+        self.variant_segment.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         seg_l = QHBoxLayout(self.variant_segment)
         seg_l.setContentsMargins(2, 0, 2, 0)
-        seg_l.setSpacing(3)
+        seg_l.setSpacing(0)
 
         self.btn_variant_standard = QPushButton(
             GAME_VARIANT_LABELS[GAME_VARIANT_STANDARD], self.variant_segment
@@ -209,23 +214,26 @@ class GamesView(QWidget):
         ):
             btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)
-            btn.setFocusPolicy(Qt.StrongFocus)
+            btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             btn.setMinimumHeight(44)
             btn.setMaximumHeight(44)
-            btn.setMinimumWidth(104)
+            btn.setMinimumWidth(112)
             btn.setAccessibleName(acc_name)
             btn.setToolTip(f"Cambiar variante de sesión a {GAME_VARIANT_LABELS[v_key]}")
             btn.clicked.connect(lambda _chk=False, vk=v_key: self._on_variant_clicked(vk))
             self._variant_buttons[v_key] = btn
             seg_l.addWidget(btn)
-        vb_l.addWidget(self.variant_segment, alignment=Qt.AlignVCenter)
+        vb_top.addWidget(self.variant_segment, alignment=Qt.AlignVCenter)
+        vb_top.addStretch(1)
+        vb_l.addLayout(vb_top)
 
         self.lbl_variant_help = QLabel(
             "Se aplica a todos los minijuegos en esta sesión (récords separados).",
             self.variant_bar,
         )
-        self.lbl_variant_help.setWordWrap(False)
-        vb_l.addWidget(self.lbl_variant_help, stretch=1, alignment=Qt.AlignVCenter)
+        self.lbl_variant_help.setWordWrap(True)
+        vb_l.addWidget(self.lbl_variant_help)
         self._apply_variant_selector_styles()
         cv.addWidget(self.variant_bar)
 
@@ -1291,11 +1299,11 @@ class GamesView(QWidget):
     def _apply_variant_selector_styles(self) -> None:
         self.variant_bar.setStyleSheet(
             f"QFrame#gameVariantBar {{ background-color: {COLORS['bg_surface']}; "
-            f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
+            f"border: 1px solid {COLORS['border']}; border-radius: 12px; }}"
         )
         self.variant_segment.setStyleSheet(
             f"QFrame#gameVariantSegment {{ background-color: {COLORS['bg_elevated']}; "
-            f"border: 1px solid {COLORS['border']}; border-radius: 10px; }}"
+            f"border: 1px solid {COLORS['border']}; border-radius: 22px; }}"
         )
         self.lbl_variant_mode.setStyleSheet(
             f"color: {COLORS['text_primary']}; font-size: 13.5px; font-weight: 700; "
@@ -1308,8 +1316,8 @@ class GamesView(QWidget):
         active_css = (
             f"QPushButton {{ background-color: {COLORS['accent']}; "
             f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
-            "border-radius: 8px; padding: 0px 14px; font-size: 13px; font-weight: 700; "
-            "min-height: 40px; max-height: 40px; } "
+            "border-radius: 20px; margin: 2px 0px; padding: 0px 18px; "
+            "font-size: 13px; font-weight: 700; min-height: 36px; max-height: 36px; outline: none; } "
             f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
             f"border-color: {COLORS['accent_hover']}; }} "
             f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
@@ -1317,8 +1325,8 @@ class GamesView(QWidget):
         idle_css = (
             f"QPushButton {{ background-color: transparent; "
             f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
-            "border-radius: 8px; padding: 0px 14px; font-size: 13px; font-weight: 600; "
-            "min-height: 40px; max-height: 40px; } "
+            "border-radius: 20px; margin: 2px 0px; padding: 0px 18px; "
+            "font-size: 13px; font-weight: 600; min-height: 36px; max-height: 36px; outline: none; } "
             f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
             f"border-color: {COLORS['border_strong']}; }} "
             f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"

@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 import functools
 import inspect
+import time
 from typing import Any, Callable, Literal, Optional
 import weakref
 
@@ -130,9 +131,16 @@ EXTENDED_PAUSE_OPTIONS: tuple[MenuOption, ...] = (
     MenuOption("restart", "Reiniciar partida", "Comienza una partida nueva"),
 )
 
-_KEYBOARD_CONFIRM_BUTTONS: frozenset[str] = frozenset(
+EXTENDED_RESTART_CONFIRM_OPTIONS: tuple[MenuOption, ...] = (
+    MenuOption("no", "No", "Volver al menú de pausa sin reiniciar"),
+    MenuOption("yes", "Sí", "Reiniciar la partida actual desde cero"),
+)
+
+_INTERNAL_MENU_CONFIRM_BUTTONS: frozenset[str] = frozenset(
     {"Enter", "Return", "Espacio", "Space", "Start"}
 )
+_PAUSE_MENU_CONFIRM_BUTTONS: frozenset[str] = frozenset({"Espacio", "Space"})
+_PAUSE_RESUME_BUTTONS: frozenset[str] = frozenset({"Start", "Enter", "Return"})
 
 
 class BaseMiniGame(ABC):
@@ -142,6 +150,7 @@ class BaseMiniGame(ABC):
     subtitle: str = ""
     score_key: str = "minigame"
     controls_hint: str = "↑ ↓ ← → mover | Start pausa"
+    MENU_NAV_COOLDOWN_MS: float = 400.0
 
     def __init__(
         self,
@@ -160,11 +169,21 @@ class BaseMiniGame(ABC):
         self.in_internal_menu: bool = False
         self._internal_menu_index: int = 0
         self._pause_menu_index: int = 0
+        self._pause_confirm_restart: bool = False
+        self._pause_confirm_index: int = 0
         self._menu_a_held: bool = False
         self._menu_a_hold_ms: float = 0.0
         self._menu_hold_progress: float = 0.0
         self._menu_hold_triggered: bool = False
         self._hold_driven_by_host: bool = False
+        self._a_is_down: bool = False
+        self._menu_a_require_release: bool = False
+        self._ignore_a_until_release: bool = False
+        self._menu_dir_held: set[str] = set()
+        self._menu_clock_ms: float = 0.0
+        self._menu_last_nav_mono_ms: Optional[float] = None
+        self._menu_last_nav_sim_ms: Optional[float] = None
+        self._skip_nested_menu_event: bool = False
         self.session_metadata: dict[str, Any] = {"variant": self.variant}
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -198,6 +217,72 @@ class BaseMiniGame(ABC):
 
                 setattr(_wrapped_init, "_mova_variant_wrapped", True)
                 cls.__init__ = _wrapped_init  # type: ignore[method-assign]
+
+        orig_handle_event = cls.__dict__.get("handle_event")
+        if (
+            orig_handle_event is not None
+            and not getattr(orig_handle_event, "__isabstractmethod__", False)
+            and not getattr(orig_handle_event, "_mova_menu_wrapped", False)
+        ):
+
+            @functools.wraps(orig_handle_event)
+            def _wrapped_handle_event(self: BaseMiniGame, event: GameEvent) -> None:
+                if self.handle_menu_event(event):
+                    if event.kind == "release":
+                        self._skip_nested_menu_event = True
+                        try:
+                            orig_handle_event(self, event)
+                        finally:
+                            self._skip_nested_menu_event = False
+                    return
+                self._skip_nested_menu_event = True
+                try:
+                    orig_handle_event(self, event)
+                finally:
+                    self._skip_nested_menu_event = False
+
+            setattr(_wrapped_handle_event, "_mova_menu_wrapped", True)
+            cls.handle_event = _wrapped_handle_event  # type: ignore[method-assign]
+
+        orig_update = cls.__dict__.get("update")
+        if (
+            orig_update is not None
+            and not getattr(orig_update, "__isabstractmethod__", False)
+            and not getattr(orig_update, "_mova_menu_wrapped", False)
+        ):
+
+            @functools.wraps(orig_update)
+            def _wrapped_update(self: BaseMiniGame, dt: float) -> None:
+                if self.update_menu(dt):
+                    return
+                orig_update(self, dt)
+
+            setattr(_wrapped_update, "_mova_menu_wrapped", True)
+            cls.update = _wrapped_update  # type: ignore[method-assign]
+
+        orig_set_hold_state = cls.__dict__.get("set_hold_state")
+        if (
+            orig_set_hold_state is not None
+            and not getattr(orig_set_hold_state, "_mova_menu_wrapped", False)
+        ):
+
+            @functools.wraps(orig_set_hold_state)
+            def _wrapped_set_hold_state(
+                self: BaseMiniGame,
+                button: str,
+                duration_ms: int,
+                hold_confirm_ms: int = 600,
+            ) -> None:
+                if self.is_extended_variant():
+                    BaseMiniGame.set_hold_state(self, button, duration_ms, hold_confirm_ms)
+                    if self.is_menu_active() or (
+                        button == "A" and self._ignore_a_until_release
+                    ):
+                        return
+                orig_set_hold_state(self, button, duration_ms, hold_confirm_ms)
+
+            setattr(_wrapped_set_hold_state, "_mova_menu_wrapped", True)
+            cls.set_hold_state = _wrapped_set_hold_state  # type: ignore[method-assign]
 
         orig_draw = cls.__dict__.get("draw")
         if (
@@ -249,15 +334,28 @@ class BaseMiniGame(ABC):
                 return
 
         if self.is_pause_menu_active():
-            self._draw_navigable_menu_overlay(
-                surface,
-                width,
-                height,
-                title="PAUSA",
-                subtitle="Modo Extendido",
-                options=self.get_pause_menu_options(),
-                selected_index=self._pause_menu_index,
-            )
+            if self._pause_confirm_restart:
+                self._draw_navigable_menu_overlay(
+                    surface,
+                    width,
+                    height,
+                    title="¿Seguro?",
+                    subtitle="¿Reiniciar la partida actual desde cero?",
+                    options=EXTENDED_RESTART_CONFIRM_OPTIONS,
+                    selected_index=self._pause_confirm_index,
+                    footer_hint="↑ ↓ elegir  ·  Mantén A para confirmar  ·  Start reanudar",
+                )
+            else:
+                self._draw_navigable_menu_overlay(
+                    surface,
+                    width,
+                    height,
+                    title="PAUSA",
+                    subtitle="Modo Extendido",
+                    options=self.get_pause_menu_options(),
+                    selected_index=self._pause_menu_index,
+                    footer_hint="↑ ↓ elegir  ·  Mantén A para confirmar  ·  Start reanudar",
+                )
             return
 
         if not (self.game_over or self.paused):
@@ -369,6 +467,7 @@ class BaseMiniGame(ABC):
         subtitle: str,
         options: tuple[MenuOption, ...],
         selected_index: int,
+        footer_hint: str = "↑ ↓ elegir  ·  Mantén A o pulsa Enter/Espacio para confirmar",
     ) -> None:
         if not options or surface is None or not hasattr(surface, "drawRoundedRect"):
             return
@@ -475,7 +574,7 @@ class BaseMiniGame(ABC):
             surface.drawText(
                 hint_rect,
                 Qt.AlignCenter,
-                "↑ ↓ elegir  ·  Mantén A o pulsa Enter/Espacio para confirmar",
+                footer_hint,
             )
         finally:
             surface.restore()
@@ -497,7 +596,16 @@ class BaseMiniGame(ABC):
         return ()
 
     def get_pause_menu_options(self) -> tuple[MenuOption, ...]:
+        if self._pause_confirm_restart:
+            return EXTENDED_RESTART_CONFIRM_OPTIONS
         return EXTENDED_PAUSE_OPTIONS
+
+    def get_active_menu_options(self) -> tuple[MenuOption, ...]:
+        if self.in_internal_menu:
+            return self.get_internal_menu_options()
+        if self.is_pause_menu_active():
+            return self.get_pause_menu_options()
+        return ()
 
     def has_internal_menu(self) -> bool:
         return self.is_extended_variant() and bool(self.get_internal_menu_options())
@@ -510,6 +618,9 @@ class BaseMiniGame(ABC):
             and not self.in_internal_menu
         )
 
+    def is_restart_confirm_active(self) -> bool:
+        return self.is_pause_menu_active() and self._pause_confirm_restart
+
     def is_menu_active(self) -> bool:
         return self.is_extended_variant() and (
             self.in_internal_menu or self.is_pause_menu_active()
@@ -518,6 +629,8 @@ class BaseMiniGame(ABC):
     def get_active_menu_index(self) -> int:
         if self.in_internal_menu:
             return self._internal_menu_index
+        if self._pause_confirm_restart:
+            return self._pause_confirm_index
         return self._pause_menu_index
 
     def get_session_metadata(self) -> dict[str, Any]:
@@ -530,21 +643,85 @@ class BaseMiniGame(ABC):
         self._menu_hold_triggered = False
         self._hold_driven_by_host = False
 
+    def _reset_menu_nav_state(self) -> None:
+        self._menu_dir_held.clear()
+        self._menu_last_nav_mono_ms = None
+        self._menu_last_nav_sim_ms = None
+
+    def _can_step_menu_nav(self) -> bool:
+        if self._menu_last_nav_mono_ms is None:
+            return True
+        now_mono_ms = time.monotonic() * 1000.0
+        mono_delta = max(0.0, now_mono_ms - self._menu_last_nav_mono_ms)
+        sim_delta = max(
+            0.0, self._menu_clock_ms - (self._menu_last_nav_sim_ms or 0.0)
+        )
+        return max(mono_delta, sim_delta) >= self.MENU_NAV_COOLDOWN_MS
+
+    def _mark_menu_nav_step(self) -> None:
+        self._menu_last_nav_mono_ms = time.monotonic() * 1000.0
+        self._menu_last_nav_sim_ms = self._menu_clock_ms
+
+    def _step_active_menu_index(self, delta: int, count: int) -> None:
+        if count <= 0:
+            return
+        if self.in_internal_menu:
+            self._internal_menu_index = (self._internal_menu_index + delta) % count
+        elif self._pause_confirm_restart:
+            self._pause_confirm_index = (self._pause_confirm_index + delta) % count
+        else:
+            self._pause_menu_index = (self._pause_menu_index + delta) % count
+
+    def _enter_pause_menu(self) -> None:
+        was_a_down = self._a_is_down or self._menu_a_held or self._hold_driven_by_host
+        self._pause_menu_index = 0
+        self._pause_confirm_restart = False
+        self._pause_confirm_index = 0
+        self._reset_menu_hold_state()
+        self._reset_menu_nav_state()
+        self._menu_a_require_release = was_a_down
+        if was_a_down:
+            self._a_is_down = True
+
+    def _exit_pause_menu(self) -> None:
+        was_a_down = self._a_is_down or self._menu_a_held or self._hold_driven_by_host
+        self._pause_confirm_restart = False
+        self._pause_confirm_index = 0
+        self._reset_menu_hold_state()
+        self._reset_menu_nav_state()
+        self._menu_a_require_release = False
+        if was_a_down:
+            self._ignore_a_until_release = True
+            self._a_is_down = True
+
     def open_internal_menu(self) -> bool:
         """Abre el menú interno del juego si `variant == 'extended'` y define opciones."""
         if not self.has_internal_menu():
             return False
+        was_a_down = self._a_is_down or self._menu_a_held or self._hold_driven_by_host
         options = self.get_internal_menu_options()
         self._internal_menu_index = max(0, min(self._internal_menu_index, len(options) - 1))
         self.in_internal_menu = True
         self.paused = False
         self.game_over = False
+        self._pause_confirm_restart = False
+        self._pause_confirm_index = 0
         self._reset_menu_hold_state()
+        self._reset_menu_nav_state()
+        self._menu_a_require_release = was_a_down
+        if was_a_down:
+            self._a_is_down = True
         return True
 
     def close_internal_menu(self) -> None:
+        was_a_down = self._a_is_down or self._menu_a_held or self._hold_driven_by_host
         self.in_internal_menu = False
         self._reset_menu_hold_state()
+        self._reset_menu_nav_state()
+        self._menu_a_require_release = False
+        if was_a_down:
+            self._ignore_a_until_release = True
+            self._a_is_down = True
 
     def on_internal_menu_selected(self, option_id: str) -> None:
         """Hook sobrescribible cuando el jugador confirma una opción del menú interno."""
@@ -552,26 +729,61 @@ class BaseMiniGame(ABC):
 
     def restart_match(self) -> None:
         """Reinicia la partida conservando la configuración elegida sin volver al menú."""
+        was_a_down = self._a_is_down or self._menu_a_held or self._hold_driven_by_host
         self.in_internal_menu = False
         self.paused = False
+        self._pause_confirm_restart = False
+        self._pause_confirm_index = 0
         self._reset_menu_hold_state()
+        self._reset_menu_nav_state()
+        self._menu_a_require_release = False
         self.reset()
+        if was_a_down:
+            self._ignore_a_until_release = True
+            self._a_is_down = True
 
     def on_pause_menu_selected(self, option_id: str) -> None:
         """Ejecuta la opción seleccionada del menú de pausa extendido."""
+        was_a_down = self._a_is_down or self._menu_a_held or self._hold_driven_by_host
         self._reset_menu_hold_state()
         if option_id == "resume":
             self.paused = False
+            if was_a_down:
+                self._a_is_down = True
+            self._exit_pause_menu()
         elif option_id == "change_mode":
             self.paused = False
+            self._pause_confirm_restart = False
+            self._pause_confirm_index = 0
+            self._reset_menu_nav_state()
+            if was_a_down:
+                self._a_is_down = True
             if not self.open_internal_menu():
                 self.restart_match()
         elif option_id == "restart":
+            # Confirmación doble antes de reiniciar: «¿Seguro?» con foco inicial en No
+            self._pause_confirm_restart = True
+            self._pause_confirm_index = 0
+            self._reset_menu_nav_state()
+            self._menu_a_require_release = was_a_down
+            if was_a_down:
+                self._a_is_down = True
+        elif option_id == "no":
+            self._pause_confirm_restart = False
+            self._pause_confirm_index = 0
+            self._reset_menu_nav_state()
+            self._menu_a_require_release = was_a_down
+            if was_a_down:
+                self._a_is_down = True
+        elif option_id == "yes":
+            if was_a_down:
+                self._a_is_down = True
             self.restart_match()
 
     def _confirm_active_menu(self) -> None:
         if not self.is_menu_active():
             return
+        was_a_down = self._a_is_down or self._menu_a_held or self._hold_driven_by_host
         if self.in_internal_menu:
             options = self.get_internal_menu_options()
             if not options:
@@ -580,16 +792,27 @@ class BaseMiniGame(ABC):
             idx = max(0, min(self._internal_menu_index, len(options) - 1))
             chosen = options[idx]
             self._reset_menu_hold_state()
+            if was_a_down:
+                self._a_is_down = True
             self.on_internal_menu_selected(chosen.id)
         elif self.is_pause_menu_active():
             options = self.get_pause_menu_options()
             if not options:
                 self.paused = False
-                self._reset_menu_hold_state()
+                if was_a_down:
+                    self._a_is_down = True
+                self._exit_pause_menu()
                 return
-            idx = max(0, min(self._pause_menu_index, len(options) - 1))
+            raw_idx = (
+                self._pause_confirm_index
+                if self._pause_confirm_restart
+                else self._pause_menu_index
+            )
+            idx = max(0, min(raw_idx, len(options) - 1))
             chosen = options[idx]
             self._reset_menu_hold_state()
+            if was_a_down:
+                self._a_is_down = True
             self.on_pause_menu_selected(chosen.id)
 
     def handle_menu_event(self, event: GameEvent) -> bool:
@@ -598,61 +821,86 @@ class BaseMiniGame(ABC):
         Devuelve `True` si el evento fue consumido por el menú interno o de pausa.
         En `variant == 'standard'` devuelve siempre `False`.
         """
+        if getattr(self, "_skip_nested_menu_event", False):
+            return False
         if not self.is_extended_variant():
             return False
 
-        # Abrir menú de pausa extendido con Start durante una partida activa
+        # Fuera de menús: rastrear A (protección entrada/salida) y abrir pausa con Start
         if not self.is_menu_active():
+            if event.button == "A":
+                if event.kind == "release":
+                    self._a_is_down = False
+                    if self._ignore_a_until_release:
+                        self._ignore_a_until_release = False
+                        return True
+                    return False
+                if event.kind == "press":
+                    self._a_is_down = True
+                    if self._ignore_a_until_release:
+                        return True
+                    return False
             if event.kind == "press" and event.button == "Start" and not self.game_over:
                 self.paused = True
-                self._pause_menu_index = 0
-                self._reset_menu_hold_state()
+                self._enter_pause_menu()
                 return True
             return False
 
         if event.kind == "release":
-            if event.button == "A":
+            if event.button in ("Arriba", "Abajo"):
+                self._menu_dir_held.discard(event.button)
+            elif event.button == "A":
+                self._a_is_down = False
+                self._menu_a_require_release = False
                 self._reset_menu_hold_state()
             return True
 
         if event.kind != "press":
             return True
 
-        options = (
-            self.get_internal_menu_options()
-            if self.in_internal_menu
-            else self.get_pause_menu_options()
-        )
+        # En pausa extendida (incluso en «¿Seguro?»), Start / Enter reanuda directamente
+        if self.is_pause_menu_active() and event.button in _PAUSE_RESUME_BUTTONS:
+            self.paused = False
+            self._exit_pause_menu()
+            return True
+
+        options = self.get_active_menu_options()
         if not options:
             self.in_internal_menu = False
             self.paused = False
-            self._reset_menu_hold_state()
+            self._exit_pause_menu()
             return True
 
-        if event.button == "Arriba":
-            if self.in_internal_menu:
-                self._internal_menu_index = (self._internal_menu_index - 1) % len(options)
-            else:
-                self._pause_menu_index = (self._pause_menu_index - 1) % len(options)
-            self._reset_menu_hold_state()
-            return True
-
-        if event.button == "Abajo":
-            if self.in_internal_menu:
-                self._internal_menu_index = (self._internal_menu_index + 1) % len(options)
-            else:
-                self._pause_menu_index = (self._pause_menu_index + 1) % len(options)
+        if event.button in ("Arriba", "Abajo"):
+            # Navegación por flanco de activación con enfriamiento mínimo de 400 ms
+            if event.button in self._menu_dir_held:
+                return True
+            self._menu_dir_held.add(event.button)
+            if not self._can_step_menu_nav():
+                return True
+            step = -1 if event.button == "Arriba" else 1
+            self._step_active_menu_index(step, len(options))
+            self._mark_menu_nav_step()
             self._reset_menu_hold_state()
             return True
 
         if event.button == "A":
-            self._menu_a_held = True
-            self._menu_a_hold_ms = 0.0
-            self._menu_hold_progress = 0.0
-            self._menu_hold_triggered = False
+            self._a_is_down = True
+            if self._menu_a_require_release:
+                return True
+            if not self._menu_a_held:
+                self._menu_a_held = True
+                self._menu_a_hold_ms = 0.0
+                self._menu_hold_progress = 0.0
+                self._menu_hold_triggered = False
             return True
 
-        if event.button in _KEYBOARD_CONFIRM_BUTTONS:
+        confirm_buttons = (
+            _INTERNAL_MENU_CONFIRM_BUTTONS
+            if self.in_internal_menu
+            else _PAUSE_MENU_CONFIRM_BUTTONS
+        )
+        if event.button in confirm_buttons:
             self._confirm_active_menu()
             return True
 
@@ -665,12 +913,15 @@ class BaseMiniGame(ABC):
         """
         if not self.is_menu_active():
             return False
+        dt_ms = max(0.0, float(dt)) * 1000.0
+        self._menu_clock_ms += dt_ms
         if (
             self._menu_a_held
+            and not self._menu_a_require_release
             and not self._hold_driven_by_host
             and not self._menu_hold_triggered
         ):
-            self._menu_a_hold_ms += max(0.0, float(dt)) * 1000.0
+            self._menu_a_hold_ms += dt_ms
             target_ms = max(100.0, float(self.hold_confirm_ms))
             self._menu_hold_progress = min(1.0, self._menu_a_hold_ms / target_ms)
             if self._menu_a_hold_ms >= target_ms:
@@ -682,9 +933,11 @@ class BaseMiniGame(ABC):
         """Alterna pausa excepto si la partida ya terminó (F.3.4)."""
         if not self.game_over:
             self.paused = not self.paused
-            if self.paused and self.is_extended_variant():
-                self._pause_menu_index = 0
-                self._reset_menu_hold_state()
+            if self.is_extended_variant():
+                if self.paused:
+                    self._enter_pause_menu()
+                else:
+                    self._exit_pause_menu()
 
     def set_hold_state(
         self, button: str, duration_ms: int, hold_confirm_ms: int = 600
@@ -692,10 +945,22 @@ class BaseMiniGame(ABC):
         """Hook opcional para juegos que usan pulsación mantenida (R7.17, F.4) y menús extendidos."""
         self.hold_confirm_ms = max(100, int(hold_confirm_ms))
         if not self.is_menu_active():
+            if button == "A":
+                if duration_ms > 0:
+                    self._a_is_down = True
+                else:
+                    self._a_is_down = False
+                    self._ignore_a_until_release = False
             if self._hold_driven_by_host:
                 self._reset_menu_hold_state()
             return
-        if button == "A" and duration_ms > 0:
+        if button != "A":
+            return
+        if duration_ms > 0:
+            self._a_is_down = True
+            if self._menu_a_require_release:
+                self._menu_hold_progress = 0.0
+                return
             self._hold_driven_by_host = True
             self._menu_hold_progress = min(
                 1.0, float(duration_ms) / float(self.hold_confirm_ms)
@@ -703,10 +968,10 @@ class BaseMiniGame(ABC):
             if duration_ms >= self.hold_confirm_ms and not self._menu_hold_triggered:
                 self._menu_hold_triggered = True
                 self._confirm_active_menu()
-        elif self._hold_driven_by_host or not self._menu_a_held:
-            self._hold_driven_by_host = False
-            self._menu_hold_progress = 0.0
-            self._menu_hold_triggered = False
+        else:
+            self._a_is_down = False
+            self._menu_a_require_release = False
+            self._reset_menu_hold_state()
 
     @abstractmethod
     def reset(self) -> None:

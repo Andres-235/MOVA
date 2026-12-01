@@ -3,17 +3,18 @@
     "default": {
       "snake": {
         "best_score": 90,
-        "sessions_gestos": 12,
+        "sessions_gestos": 13,
         "sessions_sin_gestos": 1,
-        "duration_s": 90.64,
+        "duration_s": 188.91,
         "gesture_counts": {
-          "Sonreir amplio": 8,
-          "Subir cejas": 12,
-          "Girar cabeza izquierda": 10,
-          "Bajar mirada": 17,
-          "Girar cabeza derecha": 10
+          "Sonreir amplio": 10,
+          "Subir cejas": 21,
+          "Girar cabeza izquierda": 20,
+          "Bajar mirada": 35,
+          "Girar cabeza derecha": 23,
+          "Abrir la boca": 8
         },
-        "played_at": "2026-11-30T22:25:35.997010-05:00",
+        "played_at": "2026-12-01T13:27:41.490898-05:00",
         "variants": {
           "standard": {
             "variant": "standard",
@@ -29,6 +30,22 @@
             },
             "duration_s": 90.64,
             "played_at": "2026-11-30T22:25:35.997010-05:00"
+          },
+          "extended": {
+            "variant": "extended",
+            "best_score": 0,
+            "sessions_gestos": 1,
+            "sessions_sin_gestos": 0,
+            "gesture_counts": {
+              "Bajar mirada": 18,
+              "Abrir la boca": 8,
+              "Subir cejas": 9,
+              "Girar cabeza izquierda": 10,
+              "Girar cabeza derecha": 13,
+              "Sonreir amplio": 2
+            },
+            "duration_s": 98.27,
+            "played_at": "2026-12-01T13:27:41.490898-05:00"
           }
         }
       },
@@ -206,11 +223,11 @@
   },
   "last_played": {
     "default": {
-      "game_id": "sokoban",
-      "title": "Sokoban",
+      "game_id": "snake",
+      "title": "La culebrita (Snake)",
       "console_id": "prototipo",
       "profile_name": "config5",
-      "timestamp": "2026-11-30T22:35:05.087641-05:00"
+      "timestamp": "2026-12-01T13:27:41.565380-05:00"
     }
   },
   "history": [
@@ -467,6 +484,33 @@
       },
       "played_at": "2026-11-30T22:35:05.027003-05:00",
       "duration_s": 10.85
+    },
+    {
+      "profile_name": "default",
+      "game_key": "snake",
+      "score": 0,
+      "mode": "gestos",
+      "variant": "extended",
+      "gesture_counts": {
+        "Bajar mirada": 18,
+        "Abrir la boca": 8,
+        "Subir cejas": 9,
+        "Girar cabeza izquierda": 10,
+        "Girar cabeza derecha": 13,
+        "Sonreir amplio": 2
+      },
+      "played_at": "2026-12-01T13:27:41.490898-05:00",
+      "duration_s": 98.27,
+      "board_size": "32x22",
+      "game_mode": "large_32x22",
+      "metadata": {
+        "variant": "extended",
+        "mode": "large_32x22",
+        "board_size": "32x22",
+        "board_size_id": "large",
+        "cols": 32,
+        "rows": 22
+      }
     }
   ]
 }
