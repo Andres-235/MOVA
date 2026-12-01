@@ -12,9 +12,9 @@ from typing import Optional
 import cv2
 import numpy as np
 from PySide6.QtCore import QByteArray, Qt
-from PySide6.QtGui import QGuiApplication, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QStackedWidget, QWidget
 
 APP_LOGO_PATH: Path = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
 
@@ -264,11 +264,23 @@ SVG_ICONS: dict[str, str] = {
 }
 
 
+_SVG_ICON_CACHE: dict[tuple[str, str, int, float], QIcon] = {}
+
+
 def render_svg_icon(svg_body: str, color: str = "#E5E7EB", size: int = 20) -> QIcon:
     """Renderiza un icono SVG vectorial estilo Lucide (ISC) en HiDPI (`2x`/`3x`).
 
     Acepta tanto una clave de `SVG_ICONS` como trazos SVG directos.
     """
+    app = QApplication.instance()
+    screen_dpr = 2.0
+    if app is not None and app.primaryScreen() is not None:
+        screen_dpr = float(app.primaryScreen().devicePixelRatio())
+    cache_key = (svg_body, color, int(size), screen_dpr)
+    cached_icon = _SVG_ICON_CACHE.get(cache_key)
+    if cached_icon is not None:
+        return cached_icon
+
     body = SVG_ICONS.get(svg_body, svg_body)
     if "<svg" in body:
         svg_xml = body
@@ -283,10 +295,6 @@ def render_svg_icon(svg_body: str, color: str = "#E5E7EB", size: int = 20) -> QI
 
     renderer = QSvgRenderer(QByteArray(svg_xml.encode("utf-8")))
     icon = QIcon()
-    app = QApplication.instance()
-    screen_dpr = 2.0
-    if app is not None and app.primaryScreen() is not None:
-        screen_dpr = float(app.primaryScreen().devicePixelRatio())
     scale_factors = (2, 3) if screen_dpr <= 2.0 else (3, 2)
 
     for dpr in scale_factors:
@@ -299,6 +307,7 @@ def render_svg_icon(svg_body: str, color: str = "#E5E7EB", size: int = 20) -> QI
         painter.end()
         pixmap.setDevicePixelRatio(float(dpr))
         icon.addPixmap(pixmap)
+    _SVG_ICON_CACHE[cache_key] = icon
     return icon
 
 
@@ -1034,10 +1043,15 @@ APP_STYLESHEET: str = build_stylesheet("dark")
 def style_scroll_area(scroll: QScrollArea, content: Optional[QWidget] = None) -> None:
     """Aplica el fondo activo (`COLORS['bg_app']`) al `QScrollArea`, su `viewport()` y contenedor."""
     bg = COLORS["bg_app"]
+    if scroll.property("_mova_scroll_bg") == bg:
+        target = content if content is not None else scroll.widget()
+        if target is None or target.property("_mova_scroll_bg") == bg or not target.property("scrollContent"):
+            return
     scroll.setFrameShape(QFrame.NoFrame)
     scroll.setStyleSheet(
         f"QScrollArea {{ border: none; background-color: {bg}; }}"
     )
+    scroll.setProperty("_mova_scroll_bg", bg)
     vp = scroll.viewport()
     if vp is not None:
         vp_name = vp.objectName() or "qt_scrollarea_viewport"
@@ -1056,14 +1070,177 @@ def style_scroll_area(scroll: QScrollArea, content: Optional[QWidget] = None) ->
         target.setStyleSheet(
             f"QWidget#{c_name} {{ background-color: {bg}; }}"
         )
+        target.setProperty("_mova_scroll_bg", bg)
 
 
 _APPLYING_APP_THEME: bool = False
+_THEME_APPLY_SEQ: int = 0
+_STYLESHEET_CACHE: dict[str, str] = {}
+_APPLY_THEME_NO_REQ_ARGS_CACHE: dict[type, bool] = {}
 
 
-def apply_app_theme(app: Optional[QApplication], theme_mode: str = "system") -> str:
-    """Resuelve `'system' | 'dark' | 'light'`, actualiza `COLORS`, reaplica QSS y viewports."""
-    global _CURRENT_THEME_MODE, _ACTIVE_RESOLVED_THEME, APP_STYLESHEET, _APPLYING_APP_THEME
+def get_theme_apply_seq() -> int:
+    """Devuelve el contador monotónico de aplicaciones globales de tema."""
+    return _THEME_APPLY_SEQ
+
+
+def get_active_stylesheet() -> str:
+    """Devuelve la hoja QSS cacheada del tema activo."""
+    resolved = get_active_theme()
+    qss = _STYLESHEET_CACHE.get(resolved)
+    if qss is None:
+        qss = build_stylesheet(resolved)
+        _STYLESHEET_CACHE[resolved] = qss
+    return qss
+
+
+def build_app_palette(theme_mode: Optional[str] = None) -> QPalette:
+    """Construye una `QPalette` ligera sincronizada con la paleta activa (`COLORS`)."""
+    p = get_theme_palette(theme_mode) if theme_mode is not None else COLORS
+    pal = QPalette()
+    bg_app = QColor(p["bg_app"])
+    bg_surface = QColor(p["bg_surface"])
+    bg_elevated = QColor(p["bg_elevated"])
+    text_primary = QColor(p["text_primary"])
+    text_muted = QColor(p["text_muted"])
+    accent = QColor(p["accent"])
+    text_on_accent = QColor(p["text_on_accent"])
+    pal.setColor(QPalette.Window, bg_app)
+    pal.setColor(QPalette.WindowText, text_primary)
+    pal.setColor(QPalette.Base, bg_surface)
+    pal.setColor(QPalette.AlternateBase, bg_elevated)
+    pal.setColor(QPalette.ToolTipBase, bg_elevated)
+    pal.setColor(QPalette.ToolTipText, text_primary)
+    pal.setColor(QPalette.Text, text_primary)
+    pal.setColor(QPalette.Button, bg_elevated)
+    pal.setColor(QPalette.ButtonText, text_primary)
+    pal.setColor(QPalette.Highlight, accent)
+    pal.setColor(QPalette.HighlightedText, text_on_accent)
+    pal.setColor(QPalette.PlaceholderText, text_muted)
+    return pal
+
+
+def apply_window_background_palette(widget: QWidget) -> None:
+    """Actualiza el color de fondo de un contenedor raíz mediante `QPalette` sin repolish masivo."""
+    pal = widget.palette()
+    bg = QColor(COLORS["bg_app"])
+    fg = QColor(COLORS["text_primary"])
+    pal.setColor(QPalette.Window, bg)
+    pal.setColor(QPalette.WindowText, fg)
+    widget.setAutoFillBackground(True)
+    widget.setPalette(pal)
+
+
+def _can_call_apply_theme(widget: QWidget) -> bool:
+    cls = type(widget)
+    cached = _APPLY_THEME_NO_REQ_ARGS_CACHE.get(cls)
+    if cached is not None:
+        return cached
+    fn = getattr(widget, "apply_theme", None)
+    if not callable(fn):
+        _APPLY_THEME_NO_REQ_ARGS_CACHE[cls] = False
+        return False
+    try:
+        sig = inspect.signature(fn)
+        has_required = any(
+            param.default is inspect.Parameter.empty
+            and param.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            )
+            for param in sig.parameters.values()
+        )
+        ok = not has_required
+    except Exception:
+        ok = False
+    _APPLY_THEME_NO_REQ_ARGS_CACHE[cls] = ok
+    return ok
+
+
+def apply_theme_to_widget_tree(
+    root: QWidget,
+    *,
+    defer_hidden_stack_pages: bool = True,
+    apply_stylesheet: bool = False,
+) -> None:
+    """Aplica hoja de estilos, scrollareas y `apply_theme()` solo a la rama visible de `root`.
+
+    En cualquier `QStackedWidget` encontrado (cuando `defer_hidden_stack_pages=True`),
+    estiliza y repinta de inmediato únicamente `currentWidget()` y marca las demás páginas con
+    `_theme_dirty = True` sin recorrer sus hijos ni ejecutar su `apply_theme()`.
+    """
+    qss = get_active_stylesheet() if apply_stylesheet else ""
+    skipped_ids: set[int] = set()
+    active_stack_pages: list[QWidget] = []
+    stack_list: list[QWidget] = [root]
+    visited: list[QWidget] = []
+
+    while stack_list:
+        w = stack_list.pop()
+        if id(w) in skipped_ids:
+            continue
+        visited.append(w)
+        if defer_hidden_stack_pages and isinstance(w, QStackedWidget):
+            cur = w.currentWidget()
+            for i in range(w.count()):
+                pg = w.widget(i)
+                if pg is not None and pg is not cur:
+                    setattr(pg, "_theme_dirty", True)
+                    skipped_ids.add(id(pg))
+            if cur is not None:
+                setattr(cur, "_theme_dirty", False)
+                active_stack_pages.append(cur)
+        children = [
+            ch
+            for ch in w.children()
+            if isinstance(ch, QWidget) and id(ch) not in skipped_ids
+        ]
+        for ch in reversed(children):
+            stack_list.append(ch)
+
+    if apply_stylesheet:
+        if active_stack_pages:
+            apply_window_background_palette(root)
+            for pg in active_stack_pages:
+                pg.setStyleSheet(qss)
+                setattr(pg, "_theme_qss_seq", _THEME_APPLY_SEQ)
+        else:
+            root.setStyleSheet(qss)
+            setattr(root, "_theme_qss_seq", _THEME_APPLY_SEQ)
+
+    for w in visited:
+        if isinstance(w, QScrollArea):
+            style_scroll_area(w)
+
+    for w in visited:
+        if w is root and root.inherits("QMainWindow"):
+            continue
+        if _can_call_apply_theme(w):
+            try:
+                w.apply_theme()
+            except Exception:
+                pass
+
+    setattr(root, "_theme_dirty", False)
+    root.update()
+
+
+def apply_app_theme(
+    app: Optional[QApplication],
+    theme_mode: str = "system",
+    *,
+    target_window: Optional[QWidget] = None,
+) -> str:
+    """Resuelve `'system' | 'dark' | 'light'`, actualiza `COLORS` y repinta solo la vista activa.
+
+    Para evitar el repolish global de Qt sobre vistas ocultas en `QStackedWidget` (> 1 s),
+    aplica la hoja QSS únicamente a la vista activa (`currentWidget()`) y ventanas visibles,
+    marcando las demás vistas en segundo plano con `_theme_dirty = True`.
+    """
+    global _CURRENT_THEME_MODE, _ACTIVE_RESOLVED_THEME, APP_STYLESHEET
+    global _APPLYING_APP_THEME, _THEME_APPLY_SEQ
     normalized = str(theme_mode or "system").strip().lower()
     if normalized not in ("system", "dark", "light"):
         normalized = "system"
@@ -1074,41 +1251,67 @@ def apply_app_theme(app: Optional[QApplication], theme_mode: str = "system") -> 
     _CURRENT_THEME_MODE = normalized
     _ACTIVE_RESOLVED_THEME = resolved
 
-    qss = build_stylesheet(resolved)
+    qss = _STYLESHEET_CACHE.get(resolved)
+    if qss is None:
+        qss = build_stylesheet(resolved)
+        _STYLESHEET_CACHE[resolved] = qss
     APP_STYLESHEET = qss
+    _THEME_APPLY_SEQ += 1
 
     target_app = app if app is not None else QApplication.instance()
     if target_app is not None:
-        target_app.setStyleSheet(qss)
         if not _APPLYING_APP_THEME:
             _APPLYING_APP_THEME = True
             try:
-                for top in target_app.topLevelWidgets():
-                    for sa in top.findChildren(QScrollArea):
-                        style_scroll_area(sa)
-                    candidates = list(top.findChildren(QWidget))
-                    if not top.inherits("QMainWindow"):
-                        candidates.insert(0, top)
-                    for widget in candidates:
-                        fn = getattr(widget, "apply_theme", None)
-                        if not callable(fn):
+                if target_window is not None:
+                    if target_app.styleSheet():
+                        target_app.setStyleSheet("")
+                    apply_theme_to_widget_tree(
+                        target_window,
+                        defer_hidden_stack_pages=True,
+                        apply_stylesheet=True,
+                    )
+                    setattr(target_window, "_theme_applied_seq", _THEME_APPLY_SEQ)
+                    for top in target_app.topLevelWidgets():
+                        if top is target_window or getattr(top, "_is_closed", False):
                             continue
-                        try:
-                            sig = inspect.signature(fn)
-                            has_required = any(
-                                param.default is inspect.Parameter.empty
-                                and param.kind in (
-                                    inspect.Parameter.POSITIONAL_ONLY,
-                                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                                    inspect.Parameter.KEYWORD_ONLY,
-                                )
-                                for param in sig.parameters.values()
+                        if not top.isVisible() or type(top) is QFrame:
+                            continue
+                        apply_theme_to_widget_tree(
+                            top,
+                            defer_hidden_stack_pages=True,
+                            apply_stylesheet=True,
+                        )
+                        setattr(top, "_theme_applied_seq", _THEME_APPLY_SEQ)
+                else:
+                    tops = [
+                        t
+                        for t in target_app.topLevelWidgets()
+                        if not getattr(t, "_is_closed", False)
+                    ]
+                    has_stacked_window = any(
+                        bool(top.findChildren(QStackedWidget))
+                        for top in tops
+                        if top.inherits("QMainWindow")
+                    )
+                    if not has_stacked_window:
+                        target_app.setPalette(build_app_palette(resolved))
+                        target_app.setStyleSheet(qss)
+                    elif target_app.styleSheet():
+                        target_app.setStyleSheet("")
+
+                    for top in tops:
+                        if type(top) is QFrame and not top.isVisible():
+                            continue
+                        if top.inherits("QMainWindow") or top.isVisible() or not has_stacked_window:
+                            apply_theme_to_widget_tree(
+                                top,
+                                defer_hidden_stack_pages=True,
+                                apply_stylesheet=has_stacked_window,
                             )
-                            if not has_required:
-                                fn()
-                        except Exception:
-                            pass
-                    top.update()
+                            setattr(top, "_theme_applied_seq", _THEME_APPLY_SEQ)
+                        else:
+                            setattr(top, "_theme_dirty", True)
             finally:
                 _APPLYING_APP_THEME = False
     return resolved

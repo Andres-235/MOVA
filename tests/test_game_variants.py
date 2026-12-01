@@ -574,3 +574,206 @@ def test_stats_view_filters_all_metrics_by_variant(qapp, tmp_path: Path):
     assert view.get_variant_filter() == "extended"
     view.deleteLater()
     qapp.processEvents()
+
+
+# ---------------------------------------------------------------------------
+# 7. Refinamiento visual del selector y cambio de tema instantáneo (< 200 ms)
+# ---------------------------------------------------------------------------
+
+
+def test_segmented_selectors_compact_proportions_and_radii(qapp, tmp_path: Path):
+    win = _make_window(tmp_path)
+    try:
+        seg = win.games_view.variant_segment
+        assert 40 <= seg.height() <= 44 or 40 <= seg.maximumHeight() <= 44
+        assert "border-radius: 10px" in seg.styleSheet()
+        assert "border-radius: 8px" in win.games_view.btn_variant_standard.styleSheet()
+        assert "border-radius: 8px" in win.games_view.btn_variant_extended.styleSheet()
+
+        sf = win.stats_view._variant_filter_frame
+        assert 40 <= sf.maximumHeight() <= 44
+        assert "border-radius: 10px" in sf.styleSheet()
+        assert "border-radius: 8px" in win.stats_view.btn_filter_all.styleSheet()
+        assert "border-radius: 8px" in win.stats_view.btn_filter_standard.styleSheet()
+        assert "border-radius: 8px" in win.stats_view.btn_filter_extended.styleSheet()
+    finally:
+        _close_window(win, qapp)
+
+
+def test_lazy_theme_switching_marks_background_views_dirty_and_applies_on_entry(
+    qapp, tmp_path: Path
+):
+    import time
+
+    win = _make_window(tmp_path)
+    try:
+        # Asegurar vista activa en Ajustes
+        win._navigate("settings")
+        assert win.stack.currentWidget() is win.settings_view
+
+        # Medir cambio de tema a claro y luego a oscuro
+        t0 = time.perf_counter()
+        win.apply_theme_mode("light", persist=False)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert elapsed_ms < 200.0
+
+        # La vista activa queda limpia; las vistas en segundo plano quedan marcadas dirty
+        assert getattr(win.settings_view, "_theme_dirty", False) is False
+        assert getattr(win.games_view, "_theme_dirty", False) is True
+        assert getattr(win.stats_view, "_theme_dirty", False) is True
+        assert getattr(win.home_view, "_theme_dirty", False) is True
+
+        # Al entrar a Control cuadrado, ejecuta apply_theme() y limpia _theme_dirty
+        win._navigate("games")
+        assert getattr(win.games_view, "_theme_dirty", False) is False
+        assert LIGHT_COLORS["accent"] in win.games_view.btn_variant_standard.styleSheet()
+        # Estadísticas sigue dirty hasta que el usuario entre en ella
+        assert getattr(win.stats_view, "_theme_dirty", False) is True
+
+        win._navigate("stats")
+        assert getattr(win.stats_view, "_theme_dirty", False) is False
+        assert LIGHT_COLORS["accent"] in win.stats_view.btn_filter_all.styleSheet()
+    finally:
+        win.apply_theme_mode("dark", persist=False)
+        _close_window(win, qapp)
+
+
+# ---------------------------------------------------------------------------
+# 8. Piloto Snake Estándar vs. Extendido (menú interno, pausa y manzana dorada)
+# ---------------------------------------------------------------------------
+
+
+def test_snake_standard_keeps_classic_board_direct_start_and_simple_pause():
+    import random
+    from games.base import GameEvent
+
+    rng = random.Random(42)
+    game = SnakeGame(variant="standard", rng=rng)
+    assert game.variant == GAME_VARIANT_STANDARD
+    assert (game.cols, game.rows) == (20, 15)
+    assert game.in_internal_menu is False
+    assert game.is_menu_active() is False
+    assert game.paused is False
+    assert game.golden_food is None
+
+    # Pausa simple: Start pausa y Start despausa (R10.17), flechas no abren menú
+    game.handle_event(GameEvent("press", "Start"))
+    assert game.paused is True
+    assert game.is_pause_menu_active() is False
+    game.handle_event(GameEvent("press", "Abajo"))
+    game.handle_event(GameEvent("press", "Start"))
+    assert game.paused is False
+    assert game.in_internal_menu is False
+
+    # Comer 6 manzanas normales en estándar: siempre +10 y nunca genera manzana dorada
+    for i in range(6):
+        hx, hy = game.snake[0]
+        dx, dy = game.direction
+        nx, ny = hx + dx, hy + dy
+        if not (0 <= nx < game.cols and 0 <= ny < game.rows):
+            game.direction = (-dx, -dy)
+            nx, ny = hx - dx, hy - dy
+        game.food = (nx, ny)
+        game.step()
+        assert game.score == (i + 1) * 10
+        assert game.golden_food is None
+
+
+def test_snake_extended_menu_navigation_pause_and_golden_apple(qapp):
+    import random
+    from PySide6.QtGui import QImage, QPainter
+    from games.base import GameEvent
+
+    rng = random.Random(7)
+    game = SnakeGame(variant="extended", rng=rng, hold_confirm_ms=500)
+    assert game.variant == GAME_VARIANT_EXTENDED
+    assert game.in_internal_menu is True
+    assert game.is_menu_active() is True
+    opts = game.get_internal_menu_options()
+    assert [o.id for o in opts] == ["classic", "wide", "large"]
+
+    # Navegar con flechas y confirmar "Amplio (26×18)" con teclado (Enter)
+    assert game.get_active_menu_index() == 0
+    game.handle_event(GameEvent("press", "Abajo"))
+    assert game.get_active_menu_index() == 1
+    game.handle_event(GameEvent("press", "Enter"))
+    assert game.in_internal_menu is False
+    assert (game.cols, game.rows) == (26, 18)
+    assert game.session_metadata["board_size"] == "26x18"
+    assert game.session_metadata["mode"] == "wide_26x18"
+
+    # Abrir pausa extendida (3 opciones), elegir "Cambiar modo / tamaño" manteniendo A
+    game.handle_event(GameEvent("press", "Start"))
+    assert game.paused is True
+    assert game.is_pause_menu_active() is True
+    pause_opts = game.get_pause_menu_options()
+    assert [o.id for o in pause_opts] == ["resume", "change_mode", "restart"]
+    game.handle_event(GameEvent("press", "Abajo"))  # -> change_mode
+    assert game.get_active_menu_index() == 1
+    game.handle_event(GameEvent("press", "A"))
+    game.update(0.25)  # 250 ms < 500 ms -> todavía no confirma
+    assert game.paused is True
+    assert game.in_internal_menu is False
+    game.update(0.30)  # 550 ms >= 500 ms -> confirma y vuelve al menú de tamaños
+    assert game.paused is False
+    assert game.in_internal_menu is True
+    game.handle_event(GameEvent("release", "A"))
+
+    # Elegir "Grande (32×22)" confirmando con set_hold_state (gesto mantenido A)
+    game.handle_event(GameEvent("press", "Abajo"))  # 1 -> 2 (large)
+    assert game.get_active_menu_index() == 2
+    game.set_hold_state("A", 250, hold_confirm_ms=500)
+    assert game.in_internal_menu is True
+    game.set_hold_state("A", 500, hold_confirm_ms=500)
+    assert game.in_internal_menu is False
+    assert (game.cols, game.rows) == (32, 22)
+    assert game.session_metadata["board_size"] == "32x22"
+    assert game.session_metadata["mode"] == "large_32x22"
+
+    # Comer 4–5 manzanas normales hasta que aparezca la manzana dorada
+    for _ in range(5):
+        hx, hy = game.snake[0]
+        game.food = (hx + 1, hy)
+        game.direction = (1, 0)
+        game.step()
+        if game.golden_food is not None:
+            break
+    assert game.golden_food is not None
+    assert 8.5 <= game.golden_food_timer_s <= 9.5
+
+    # Dibujar tablero con manzana dorada + anillo sin errores
+    img = QImage(640, 480, QImage.Format_ARGB32)
+    painter = QPainter(img)
+    game.draw(painter, 640, 480)
+    painter.end()
+
+    # Comer la manzana dorada suma +40 puntos y crece +2 segmentos
+    score_before = game.score
+    len_before = len(game.snake)
+    hx, hy = game.snake[0]
+    game.golden_food = (hx + 1, hy)
+    game.food = (0, 0)
+    game.direction = (1, 0)
+    game.step()
+    assert game.score == score_before + 40
+    assert len(game.snake) == len_before + 2
+    assert game.golden_food is None
+
+    # Verificar que si una manzana dorada expira, desaparece sin penalizar
+    game.golden_food = (2, 2)
+    game.golden_food_timer_s = 0.2
+    score_pre_exp = game.score
+    game.update(0.25)
+    assert game.golden_food is None
+    assert game.score == score_pre_exp
+    assert game.game_over is False
+
+    # Probar opción "Reiniciar partida" desde pausa extendida con Espacio
+    game.handle_event(GameEvent("press", "Start"))
+    game.handle_event(GameEvent("press", "Abajo"))  # change_mode
+    game.handle_event(GameEvent("press", "Abajo"))  # restart
+    game.handle_event(GameEvent("press", "Espacio"))
+    assert game.paused is False
+    assert game.in_internal_menu is False
+    assert game.score == 0
+    assert (game.cols, game.rows) == (32, 22)

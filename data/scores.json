@@ -13,12 +13,39 @@
           "Bajar mirada": 17,
           "Girar cabeza derecha": 10
         },
-        "played_at": "2026-11-30T22:25:35.997010-05:00"
+        "played_at": "2026-11-30T22:25:35.997010-05:00",
+        "variants": {
+          "standard": {
+            "variant": "standard",
+            "best_score": 90,
+            "sessions_gestos": 12,
+            "sessions_sin_gestos": 1,
+            "gesture_counts": {
+              "Sonreir amplio": 8,
+              "Subir cejas": 12,
+              "Girar cabeza izquierda": 10,
+              "Bajar mirada": 17,
+              "Girar cabeza derecha": 10
+            },
+            "duration_s": 90.64,
+            "played_at": "2026-11-30T22:25:35.997010-05:00"
+          }
+        }
       },
       "game_2048": {
         "best_score": 1256,
         "sessions_gestos": 0,
-        "sessions_sin_gestos": 2
+        "sessions_sin_gestos": 2,
+        "variants": {
+          "standard": {
+            "variant": "standard",
+            "best_score": 1256,
+            "sessions_gestos": 0,
+            "sessions_sin_gestos": 2,
+            "gesture_counts": {}
+          }
+        },
+        "gesture_counts": {}
       },
       "sokoban": {
         "best_score": 900,
@@ -35,7 +62,27 @@
           "Abrir la boca": 4,
           "Sonreir amplio": 4
         },
-        "played_at": "2026-11-30T22:35:05.027003-05:00"
+        "played_at": "2026-11-30T22:35:05.027003-05:00",
+        "variants": {
+          "standard": {
+            "variant": "standard",
+            "best_score": 900,
+            "sessions_gestos": 14,
+            "sessions_sin_gestos": 3,
+            "gesture_counts": {
+              "Girar cabeza derecha": 61,
+              "Girar cabeza izquierda": 53,
+              "Subir cejas": 33,
+              "Bajar mirada": 37,
+              "guiñar ojo derecho": 24,
+              "levantar la cabeza": 10,
+              "Abrir la boca": 4,
+              "Sonreir amplio": 4
+            },
+            "duration_s": 542.74,
+            "played_at": "2026-11-30T22:35:05.027003-05:00"
+          }
+        }
       },
       "pong": {
         "best_score": 50,
@@ -49,7 +96,24 @@
           "Girar cabeza derecha": 3,
           "Abrir la boca": 1
         },
-        "played_at": "2026-11-30T16:27:19.458086-05:00"
+        "played_at": "2026-11-30T16:27:19.458086-05:00",
+        "variants": {
+          "standard": {
+            "variant": "standard",
+            "best_score": 50,
+            "sessions_gestos": 4,
+            "sessions_sin_gestos": 2,
+            "gesture_counts": {
+              "Subir cejas": 8,
+              "Bajar mirada": 8,
+              "Sonreir amplio": 6,
+              "Girar cabeza derecha": 3,
+              "Abrir la boca": 1
+            },
+            "duration_s": 127.42,
+            "played_at": "2026-11-30T16:27:19.458086-05:00"
+          }
+        }
       },
       "tictactoe": {
         "best_score": 1100,
@@ -64,7 +128,25 @@
           "Bajar mirada": 3,
           "Sonreir amplio": 2
         },
-        "played_at": "2026-11-30T22:34:37.159426-05:00"
+        "played_at": "2026-11-30T22:34:37.159426-05:00",
+        "variants": {
+          "standard": {
+            "variant": "standard",
+            "best_score": 1100,
+            "sessions_gestos": 7,
+            "sessions_sin_gestos": 1,
+            "gesture_counts": {
+              "Abrir la boca": 12,
+              "Girar cabeza derecha": 4,
+              "Girar cabeza izquierda": 5,
+              "Subir cejas": 2,
+              "Bajar mirada": 3,
+              "Sonreir amplio": 2
+            },
+            "duration_s": 108.66,
+            "played_at": "2026-11-30T22:34:37.159426-05:00"
+          }
+        }
       },
       "retroarch_atari2600_sheepitup_ntsc": {
         "best_score": 0,

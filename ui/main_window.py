@@ -103,6 +103,10 @@ from ui.theme.layout import (
     LAYOUT,
     SVG_ICONS,
     apply_app_theme,
+    apply_theme_to_widget_tree,
+    apply_window_background_palette,
+    get_active_stylesheet,
+    get_theme_apply_seq,
     load_app_icon,
     render_svg_icon,
     resolve_theme_mode,
@@ -380,6 +384,7 @@ class _CollapsibleSidebarNav(QFrame):
 
     def _open_user_popup_menu(self) -> None:
         menu = QMenu(self)
+        menu.setStyleSheet(get_active_stylesheet())
         act_switch = QAction(
             render_svg_icon(SVG_ICONS["user"], COLORS["text_primary"], 18),
             "Cambiar cuenta",
@@ -715,6 +720,7 @@ class MainWindow(QMainWindow):
         self._camera_error_active: bool = False
 
         self._active_game_window: Optional[GameHostWindow] = None
+        self._active_minigame_instance: Optional[object] = None
         self._minigame_with_gestures: bool = False
         self._active_minigame_id: str = ""
         self._active_minigame_title: str = ""
@@ -774,9 +780,7 @@ class MainWindow(QMainWindow):
         central = QWidget(self)
         self._central = central
         central.setObjectName("centralContainer")
-        central.setStyleSheet(
-            f"QWidget#centralContainer {{ background-color: {COLORS['bg_app']}; }}"
-        )
+        apply_window_background_palette(central)
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -797,9 +801,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget(central)
         self.stack.setObjectName("mainStack")
-        self.stack.setStyleSheet(
-            f"QStackedWidget#mainStack {{ background-color: {COLORS['bg_root']}; }}"
-        )
+        apply_window_background_palette(self.stack)
         self.home_view = HomeView(
             score_store=self.score_store,
             library=self.library,
@@ -897,6 +899,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _wire_signals(self) -> None:
+        self.stack.currentChanged.connect(self._on_stack_page_changed)
         # Inicio / Biblioteca / Favoritos
         self.home_view.open_console_requested.connect(self.open_console)
         self.home_view.open_game_requested.connect(self._open_game_in_console)
@@ -1185,6 +1188,7 @@ class MainWindow(QMainWindow):
             allow_cancel=allow_cancel,
             parent=None if (detached or hide_temporarily) else self,
         )
+        dlg.setStyleSheet(get_active_stylesheet())
         accepted_user: Optional[UserRecord] = None
         try:
             if dlg.exec() == LoginDialog.Accepted and dlg.authenticated_user is not None:
@@ -2608,6 +2612,9 @@ class MainWindow(QMainWindow):
                 if desc.id == "tictactoe"
                 else desc.factory(variant=active_variant)
             )
+            if hasattr(game, "hold_confirm_ms"):
+                game.hold_confirm_ms = hold_ms
+            self._active_minigame_instance = game
 
             mode = "gestos" if with_gestures else "sin_gestos"
             score_profile_key = self._active_account.account_id
@@ -3133,6 +3140,8 @@ class MainWindow(QMainWindow):
         self._minigame_focus_timer.stop()
         self._minigame_with_gestures = False
         self._active_game_window = None
+        finished_game = self._active_minigame_instance
+        self._active_minigame_instance = None
         self._prev_session_active_buttons.clear()
         self._last_live_state = None
         self._pretest_verified_for_next_launch = False
@@ -3145,6 +3154,38 @@ class MainWindow(QMainWindow):
         self.overlay.force_close()
         self._restore_sidebar_after_session()
         if _score_key:
+            game_meta = (
+                finished_game.get_session_metadata()
+                if finished_game is not None
+                and callable(getattr(finished_game, "get_session_metadata", None))
+                else getattr(finished_game, "session_metadata", None)
+            )
+            if (
+                isinstance(game_meta, dict)
+                and game_meta
+                and hasattr(self.score_store, "_load_raw")
+                and hasattr(self.score_store, "_save_raw")
+            ):
+                try:
+                    raw = self.score_store._load_raw()
+                    hist = raw.get("history")
+                    if isinstance(hist, list):
+                        for item in reversed(hist):
+                            if (
+                                isinstance(item, dict)
+                                and str(item.get("game_key", "")) == str(_score_key)
+                                and str(item.get("profile_name", ""))
+                                == str(self._active_account.account_id)
+                            ):
+                                if game_meta.get("board_size"):
+                                    item["board_size"] = str(game_meta["board_size"])
+                                if game_meta.get("mode"):
+                                    item["game_mode"] = str(game_meta["mode"])
+                                item["metadata"] = dict(game_meta)
+                                self.score_store._save_raw(raw)
+                                break
+                except Exception:
+                    pass
             try:
                 self.repository.record_game_score(
                     self._active_user.id,
@@ -3387,8 +3428,33 @@ class MainWindow(QMainWindow):
         if self._theme_mode == "system":
             self.apply_theme_mode("system", persist=False)
 
+    def _apply_theme_to_page(self, page: Optional[QWidget]) -> None:
+        """Aplica la hoja de estilos y el tema activo únicamente a `page` y limpia `_theme_dirty`."""
+        if page is None:
+            return
+        apply_theme_to_widget_tree(
+            page,
+            defer_hidden_stack_pages=False,
+            apply_stylesheet=True,
+        )
+        if page is self.profiles_view:
+            try:
+                self.profiles_view.refresh()
+            except Exception:
+                pass
+        for avatar in page.findChildren(AvatarWireframeWidget):
+            avatar.update()
+        setattr(page, "_theme_dirty", False)
+
+    def _on_stack_page_changed(self, index: int) -> None:
+        """Aplica diferidamente el tema al entrar en una vista marcada con `_theme_dirty`."""
+        page = self.stack.widget(index)
+        if page is not None and getattr(page, "_theme_dirty", False):
+            self._apply_theme_to_page(page)
+
     def apply_theme_mode(self, theme_mode: str, *, persist: bool = True) -> str:
-        """Aplica el tema `'system' | 'dark' | 'light'` a toda la app y refresca vistas y avatares."""
+        """Aplica el tema `'system' | 'dark' | 'light'` inmediatamente a la vista visible (< 200 ms)
+        y marca el resto de vistas en segundo plano con `_theme_dirty = True`."""
         mode = str(theme_mode or "system").strip().lower()
         if mode not in ("system", "dark", "light"):
             mode = "system"
@@ -3396,38 +3462,37 @@ class MainWindow(QMainWindow):
         if persist:
             self._save_theme_mode_setting(mode)
 
-        resolved = apply_app_theme(QApplication.instance(), mode)
-        self._central.setStyleSheet(
-            f"QWidget#centralContainer {{ background-color: {COLORS['bg_app']}; }}"
+        resolved = apply_app_theme(
+            QApplication.instance(),
+            mode,
+            target_window=self,
         )
-        self.stack.setStyleSheet(
-            f"QStackedWidget#mainStack {{ background-color: {COLORS['bg_app']}; }}"
-        )
-        self.sidebar.apply_theme()
+        apply_window_background_palette(self)
+        apply_window_background_palette(self._central)
+        apply_window_background_palette(self.stack)
         self.settings_view.set_theme_mode(mode)
-        self.settings_view.apply_theme()
-        self.home_view.apply_theme()
-        self.library_view.apply_theme()
-        self.favorites_view.apply_theme()
-        self.games_view.apply_theme()
-        self.retroarch_view.apply_theme()
-        self.pretest_view.apply_theme()
 
-        for scroll_area in self.stack.findChildren(QScrollArea):
-            style_scroll_area(scroll_area)
+        current_page = self.stack.currentWidget()
+        for i in range(self.stack.count()):
+            page = self.stack.widget(i)
+            if page is not None and page is not current_page:
+                setattr(page, "_theme_dirty", True)
 
-        for avatar in self.findChildren(AvatarWireframeWidget):
-            avatar.update()
+        already_applied = getattr(self, "_theme_applied_seq", -1) == get_theme_apply_seq()
+        if not already_applied:
+            self.sidebar.apply_theme()
+            if current_page is not None:
+                self._apply_theme_to_page(current_page)
+        elif current_page is not None:
+            if current_page is self.profiles_view:
+                try:
+                    self.profiles_view.refresh()
+                except Exception:
+                    pass
+            for avatar in current_page.findChildren(AvatarWireframeWidget):
+                avatar.update()
+            setattr(current_page, "_theme_dirty", False)
 
-        try:
-            self.profiles_view.refresh()
-        except Exception:
-            pass
-        try:
-            self.stats_view.apply_theme()
-            self.stats_view.refresh()
-        except Exception:
-            pass
         return resolved
 
     def changeEvent(self, event) -> None:
@@ -3451,6 +3516,7 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
 
     def closeEvent(self, event) -> None:
+        self._is_closed = True
         if self._color_scheme_connected:
             try:
                 hints = QGuiApplication.styleHints()

@@ -111,9 +111,10 @@ class StatsView(QWidget):
         # Filtro segmentado por variante: Todas | Estándar | Extendido (por defecto Todas)
         self._variant_filter_frame = QFrame(container)
         self._variant_filter_frame.setObjectName("statsVariantFilter")
+        self._variant_filter_frame.setFixedHeight(42)
         vf_lay = QHBoxLayout(self._variant_filter_frame)
         vf_lay.setContentsMargins(3, 3, 3, 3)
-        vf_lay.setSpacing(4)
+        vf_lay.setSpacing(3)
 
         for key, label in (
             ("all", "Todas"),
@@ -124,8 +125,8 @@ class StatsView(QWidget):
             btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.StrongFocus)
-            btn.setMinimumHeight(40)
-            btn.setMinimumWidth(92)
+            btn.setFixedHeight(34)
+            btn.setMinimumWidth(88)
             btn.setAccessibleName(f"Filtrar estadísticas: {label}")
             btn.clicked.connect(lambda _chk=False, k=key: self.set_variant_filter(k))
             self._variant_filter_btns[key] = btn
@@ -288,8 +289,8 @@ class StatsView(QWidget):
         active_css = (
             f"QPushButton {{ background-color: {COLORS['accent']}; "
             f"color: {COLORS['text_on_accent']}; border: 2px solid {COLORS['accent']}; "
-            "border-radius: 8px; padding: 6px 14px; font-size: 13px; font-weight: 700; "
-            "min-height: 36px; } "
+            "border-radius: 8px; padding: 0px 14px; font-size: 13px; font-weight: 700; "
+            "min-height: 30px; max-height: 30px; } "
             f"QPushButton:hover {{ background-color: {COLORS['accent_hover']}; "
             f"border-color: {COLORS['accent_hover']}; }} "
             f"QPushButton:focus {{ border: 2px solid {COLORS['primary_focus_border']}; }}"
@@ -297,8 +298,8 @@ class StatsView(QWidget):
         idle_css = (
             f"QPushButton {{ background-color: transparent; "
             f"color: {COLORS['text_primary']}; border: 2px solid transparent; "
-            "border-radius: 8px; padding: 6px 14px; font-size: 13px; font-weight: 600; "
-            "min-height: 36px; } "
+            "border-radius: 8px; padding: 0px 14px; font-size: 13px; font-weight: 600; "
+            "min-height: 30px; max-height: 30px; } "
             f"QPushButton:hover {{ background-color: {COLORS['bg_card_hover']}; "
             f"border-color: {COLORS['border_strong']}; }} "
             f"QPushButton:focus {{ border: 2px solid {COLORS['accent']}; }}"
