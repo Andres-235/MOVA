@@ -54,9 +54,20 @@ class BaseMiniGame(ABC):
         def _wrapped_draw(
             self: BaseMiniGame, surface: Any, width: int = 640, height: int = 480
         ) -> None:
-            orig_draw(self, surface, width, height)
-            if self.game_over or self.paused:
+            was_paused = self.paused
+            was_game_over = self.game_over
+            if was_paused or was_game_over:
+                # Ocultar temporalmente el texto nativo de PAUSA/VICTORIA/FIN para que solo se dibuje la tarjeta limpia
+                self.paused = False
+                self.game_over = False
+                try:
+                    orig_draw(self, surface, width, height)
+                finally:
+                    self.paused = was_paused
+                    self.game_over = was_game_over
                 self.draw_status_overlay(surface, width, height)
+            else:
+                orig_draw(self, surface, width, height)
 
         setattr(_wrapped_draw, "_mova_overlay_wrapped", True)
         cls.draw = _wrapped_draw  # type: ignore[method-assign]
@@ -80,11 +91,11 @@ class BaseMiniGame(ABC):
 
         surface.save()
         try:
-            # Oscurecimiento suave del tablero para aislar sprites y textos subyacentes
+            # Oscurecimiento suave del tablero para aislar sprites subyacentes
             surface.fillRect(0, 0, int(w), int(h), QColor(10, 12, 18, 130))
 
-            card_w = min(460.0, max(310.0, w * 0.62))
-            card_h = 176.0 if self.game_over else 150.0
+            card_w = min(470.0, max(320.0, w * 0.64))
+            card_h = 192.0 if self.game_over else 154.0
             card_x = (w - card_w) / 2.0
             card_y = (h - card_h) / 2.0
             card_rect = QRectF(card_x, card_y, card_w, card_h)
@@ -102,14 +113,14 @@ class BaseMiniGame(ABC):
                 surface.setFont(title_font)
                 surface.setPen(QColor("#F8FAFC"))
                 surface.drawText(
-                    QRectF(card_x + 16, card_y + 18, card_w - 32, 38),
+                    QRectF(card_x + 16, card_y + 18, card_w - 32, 36),
                     Qt.AlignCenter,
                     "FIN DE LA PARTIDA",
                 )
 
                 clean_msg = str(self.status_message or "").strip()
                 if clean_msg and str(self.score) not in clean_msg:
-                    sub_text = f"{clean_msg}  ·  Puntos: {self.score}"
+                    sub_text = f"{clean_msg}\nPuntos: {self.score}"
                 elif clean_msg:
                     sub_text = clean_msg
                 else:
@@ -117,8 +128,8 @@ class BaseMiniGame(ABC):
                 surface.setFont(sub_font)
                 surface.setPen(QColor("#E2E8F0"))
                 surface.drawText(
-                    QRectF(card_x + 18, card_y + 62, card_w - 36, 30),
-                    Qt.AlignCenter,
+                    QRectF(card_x + 20, card_y + 58, card_w - 40, 56),
+                    Qt.AlignCenter | Qt.TextWordWrap,
                     sub_text,
                 )
 
@@ -145,7 +156,7 @@ class BaseMiniGame(ABC):
                 surface.setFont(sub_font)
                 surface.setPen(QColor("#CBD5E1"))
                 surface.drawText(
-                    QRectF(card_x + 18, card_y + 58, card_w - 36, 26),
+                    QRectF(card_x + 18, card_y + 60, card_w - 36, 26),
                     Qt.AlignCenter,
                     "Partida en pausa",
                 )

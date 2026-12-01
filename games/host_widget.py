@@ -528,6 +528,12 @@ class GameHostWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.canvas.stop()
+        # Asegurar que el motor de visión nunca quede en estado pausado al cerrar la partida
+        if self._on_pause_changed is not None:
+            try:
+                self._on_pause_changed(False)
+            except Exception:
+                pass
         if not self._closed_emitted:
             self._closed_emitted = True
             duration_s = self.get_session_duration_s()

@@ -15,7 +15,8 @@ Reglas cubiertas:
 
 from __future__ import annotations
 
-from typing import Optional
+import os
+from typing import Iterable, Optional
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
@@ -33,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from catalog.consolas import CONSOLAS, CONTROL_PROTOTIPO
-from input.manager import ActionState
+from input.manager import ActionState, get_foreground_window_pid
 from ui.theme.layout import LAYOUT, bgr_frame_to_qpixmap
 
 _BUTTON_SYMBOLS: dict[str, str] = {}
@@ -257,6 +258,8 @@ class FloatingCameraOverlay(QWidget):
         self._drag_offset: Optional[QPoint] = None
         self._should_be_visible: bool = False
         self._hidden_by_minimize: bool = False
+        self._hidden_by_background: bool = False
+        self._allowed_external_pids: set[int] = set()
         self._app_filter_installed: bool = False
 
         self.setWindowFlags(
@@ -389,20 +392,49 @@ class FloatingCameraOverlay(QWidget):
         if visible:
             self._should_be_visible = True
             self._hidden_by_minimize = False
-        elif not self._hidden_by_minimize:
+            self._hidden_by_background = False
+        elif not (self._hidden_by_minimize or self._hidden_by_background):
             self._should_be_visible = False
         super().setVisible(visible)
+
+    def set_allowed_external_pids(self, pids: Optional[Iterable[int]] = None) -> None:
+        """Define procesos externos autorizados (p. ej. `retroarch.exe`) sobre los que el overlay permanece visible."""
+        self._allowed_external_pids = {int(p) for p in (pids or ()) if p is not None}
+
+    def _apply_visibility_state(self) -> None:
+        if not self._should_be_visible:
+            return
+        should_hide = self._hidden_by_minimize or self._hidden_by_background
+        if should_hide:
+            if self.isVisible():
+                super().setVisible(False)
+        else:
+            if not self.isVisible():
+                super().setVisible(True)
+                self.raise_()
+
+    def set_hidden_for_minimize(self, hidden: bool) -> None:
+        """Oculta temporalmente la cámara cuando el usuario minimiza MOVA y la restaura al volver."""
+        self._hidden_by_minimize = bool(hidden)
+        self._apply_visibility_state()
+
+    def set_hidden_for_background(self, hidden: bool) -> None:
+        """Oculta la cámara cuando el foco pasa a otra app externa distinta de RetroArch."""
+        self._hidden_by_background = bool(hidden)
+        self._apply_visibility_state()
 
     def force_close(self) -> None:
         """Cierre controlado al terminar la partida o pasar a «Jugar sin gestos» (R10.10)."""
         self.locked_for_game = False
         self._should_be_visible = False
         self._hidden_by_minimize = False
+        self._hidden_by_background = False
+        self._allowed_external_pids.clear()
         self.canvas.set_focus_paused(False)
         super().setVisible(False)
 
     def _sync_visibility_with_mova_windows(self) -> None:
-        """Oculta la cámara únicamente cuando el usuario minimiza MOVA; nunca por pérdida de foco."""
+        """Sincroniza visibilidad con el estado minimizado de las ventanas de MOVA."""
         if not self._should_be_visible:
             return
         app = QApplication.instance()
@@ -422,8 +454,8 @@ class FloatingCameraOverlay(QWidget):
         if game_windows:
             mova_minimized = all(w.isMinimized() for w in game_windows)
         elif main_windows:
-            # Si MainWindow se minimizó automáticamente para RetroArch (`_minimized_for_game=True`),
-            # la cámara DEBE permanecer visible encima del emulador.
+            # Si MainWindow se minimizó automáticamente para lanzar RetroArch (`_minimized_for_game=True`),
+            # no se trata de un minimizado manual del usuario.
             mova_minimized = all(
                 w.isMinimized() and not bool(getattr(w, "_minimized_for_game", False))
                 for w in main_windows
@@ -431,20 +463,26 @@ class FloatingCameraOverlay(QWidget):
         else:
             mova_minimized = False
 
-        if mova_minimized:
-            if self.isVisible():
-                self._hidden_by_minimize = True
-                super().setVisible(False)
-        else:
-            if self._hidden_by_minimize:
-                self._hidden_by_minimize = False
-                super().setVisible(True)
-                self.raise_()
+        self.set_hidden_for_minimize(mova_minimized)
+
+    def _sync_visibility_with_foreground_app(self) -> None:
+        """Oculta la cámara si el foco pertenece a otra app externa (p. ej. navegador) distinta de RetroArch."""
+        if not self._should_be_visible:
+            return
+        fg_pid = get_foreground_window_pid()
+        if fg_pid is None:
+            return
+        allowed = (fg_pid == os.getpid()) or (fg_pid in self._allowed_external_pids)
+        self.set_hidden_for_background(not allowed)
 
     def eventFilter(self, obj, event) -> bool:
         etype = event.type()
-        # Nunca ocultar al perder foco de ventana (p. ej. RetroArch tiene el foco durante la partida)
-        if etype in (QEvent.ApplicationDeactivate, QEvent.WindowDeactivate):
+        if etype == QEvent.ApplicationDeactivate:
+            self._sync_visibility_with_foreground_app()
+            return False
+        if etype == QEvent.ApplicationActivate:
+            self.set_hidden_for_background(False)
+            self._sync_visibility_with_mova_windows()
             return False
         if obj is not self and isinstance(obj, QMainWindow):
             if etype == QEvent.WindowStateChange:

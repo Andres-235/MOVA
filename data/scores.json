@@ -3,9 +3,9 @@
     "default": {
       "snake": {
         "best_score": 90,
-        "sessions_gestos": 11,
+        "sessions_gestos": 12,
         "sessions_sin_gestos": 1,
-        "duration_s": 90.63,
+        "duration_s": 90.64,
         "gesture_counts": {
           "Sonreir amplio": 8,
           "Subir cejas": 12,
@@ -13,7 +13,7 @@
           "Bajar mirada": 17,
           "Girar cabeza derecha": 10
         },
-        "played_at": "2026-11-30T15:39:01.158742-05:00"
+        "played_at": "2026-11-30T22:25:35.997010-05:00"
       },
       "game_2048": {
         "best_score": 1256,
@@ -22,19 +22,20 @@
       },
       "sokoban": {
         "best_score": 900,
-        "sessions_gestos": 10,
+        "sessions_gestos": 13,
         "sessions_sin_gestos": 3,
-        "duration_s": 322.76,
+        "duration_s": 531.89,
         "gesture_counts": {
-          "Girar cabeza derecha": 19,
-          "Girar cabeza izquierda": 15,
-          "Subir cejas": 3,
-          "Bajar mirada": 13,
+          "Girar cabeza derecha": 58,
+          "Girar cabeza izquierda": 51,
+          "Subir cejas": 32,
+          "Bajar mirada": 37,
           "guiñar ojo derecho": 24,
           "levantar la cabeza": 10,
-          "Abrir la boca": 2
+          "Abrir la boca": 4,
+          "Sonreir amplio": 4
         },
-        "played_at": "2026-11-30T16:25:52.579959-05:00"
+        "played_at": "2026-11-30T22:12:13.400458-05:00"
       },
       "pong": {
         "best_score": 50,
@@ -52,17 +53,17 @@
       },
       "tictactoe": {
         "best_score": 1100,
-        "sessions_gestos": 5,
+        "sessions_gestos": 6,
         "sessions_sin_gestos": 1,
-        "duration_s": 43.81,
+        "duration_s": 49.35,
         "gesture_counts": {
           "Abrir la boca": 11,
           "Girar cabeza derecha": 4,
           "Girar cabeza izquierda": 5,
           "Subir cejas": 2,
-          "Bajar mirada": 2
+          "Bajar mirada": 3
         },
-        "played_at": "2026-11-30T07:03:15.721786-05:00"
+        "played_at": "2026-11-30T22:07:11.718084-05:00"
       },
       "retroarch_atari2600_sheepitup_ntsc": {
         "best_score": 0,
@@ -122,11 +123,11 @@
   },
   "last_played": {
     "default": {
-      "game_id": "pong",
-      "title": "Pong",
+      "game_id": "sokoban",
+      "title": "Sokoban",
       "console_id": "prototipo",
       "profile_name": "config5",
-      "timestamp": "2026-11-30T16:27:19.502318-05:00"
+      "timestamp": "2026-11-30T22:12:13.462490-05:00"
     }
   },
   "history": [
@@ -298,6 +299,66 @@
       },
       "played_at": "2026-11-30T16:27:19.458086-05:00",
       "duration_s": 39.93
+    },
+    {
+      "profile_name": "default",
+      "game_key": "sokoban",
+      "score": 300,
+      "mode": "gestos",
+      "gesture_counts": {
+        "Girar cabeza derecha": 4,
+        "Sonreir amplio": 4,
+        "Abrir la boca": 1,
+        "Subir cejas": 2,
+        "Bajar mirada": 2,
+        "Girar cabeza izquierda": 2
+      },
+      "played_at": "2026-11-30T22:02:18.263964-05:00",
+      "duration_s": 61.6
+    },
+    {
+      "profile_name": "default",
+      "game_key": "tictactoe",
+      "score": 0,
+      "mode": "gestos",
+      "gesture_counts": {
+        "Bajar mirada": 1
+      },
+      "played_at": "2026-11-30T22:07:11.718084-05:00",
+      "duration_s": 5.54
+    },
+    {
+      "profile_name": "default",
+      "game_key": "sokoban",
+      "score": 0,
+      "mode": "gestos",
+      "gesture_counts": {
+        "Girar cabeza derecha": 35,
+        "Girar cabeza izquierda": 34,
+        "Subir cejas": 27,
+        "Bajar mirada": 22,
+        "Abrir la boca": 1
+      },
+      "played_at": "2026-11-30T22:10:45.954788-05:00",
+      "duration_s": 129.01
+    },
+    {
+      "profile_name": "default",
+      "game_key": "sokoban",
+      "score": 0,
+      "mode": "gestos",
+      "gesture_counts": {},
+      "played_at": "2026-11-30T22:12:13.400458-05:00",
+      "duration_s": 18.52
+    },
+    {
+      "profile_name": "default",
+      "game_key": "snake",
+      "score": 0,
+      "mode": "gestos",
+      "gesture_counts": {},
+      "played_at": "2026-11-30T22:25:35.997010-05:00",
+      "duration_s": 0.01
     }
   ]
 }

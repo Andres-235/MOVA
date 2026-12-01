@@ -25,6 +25,7 @@ from typing import Optional
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QParallelAnimationGroup,
     QPoint,
     QPropertyAnimation,
@@ -1200,6 +1201,9 @@ class MainWindow(QMainWindow):
             self._active_game_window.close()
         if self._is_retroarch_running():
             self._stop_retroarch_session()
+        self.vision.manager.set_foreground_guard(None)
+        self.vision.set_game_paused(False)
+        self.vision.release_all_inputs()
         self.vision.enter_standby()
         self._restore_sidebar_after_session(force=True)
 
@@ -1776,6 +1780,8 @@ class MainWindow(QMainWindow):
             self._stop_diagnostics_live_tester(stop_camera=False)
             self._stop_activations_monitor(stop_camera=False)
             self.vision.manager.set_foreground_guard(None)
+            self.vision.set_game_paused(False)
+            self.vision.release_all_inputs()
             self.calibration_view.deactivate()
             self.pretest_view.deactivate()
             self.vision.stop_camera(wait_timeout_s=1.5)
@@ -1784,6 +1790,16 @@ class MainWindow(QMainWindow):
                 self._active_game_window.set_keyboard_only_mode()
             if self._is_retroarch_running():
                 self._retroarch_session_with_gestures = False
+        else:
+            # Al desmarcar «Jugar sin gestos», restaurar limpiamente el pipeline de gestos
+            self.vision.manager.set_foreground_guard(None)
+            self.vision.set_game_paused(False)
+            self.vision.release_all_inputs()
+            if self._active_profile is not None:
+                self.vision.load_profile(self._active_profile, self._active_profile_path)
+            if self.stack.currentIndex() == self._page_indices["pretest"]:
+                self.vision.start(sendinput_enabled=False, recognition_enabled=True)
+                self.vision.set_recognition_enabled(True)
 
     def _on_overlay_no_gestures(self) -> None:
         self.set_no_gestures_mode(True)
@@ -2385,6 +2401,10 @@ class MainWindow(QMainWindow):
 
         # Mostrar Prueba Previa integrada dentro de MainWindow sin ventana modal flotante doble
         self.overlay.force_close()
+        self.vision.manager.set_foreground_guard(None)
+        self.vision.set_game_paused(False)
+        self.vision.release_all_inputs()
+        self.vision.load_profile(active_prof, active_path)
         self._collapse_sidebar_for_session()
         self.stack.setCurrentIndex(self._page_indices["pretest"])
         try:
@@ -2601,6 +2621,7 @@ class MainWindow(QMainWindow):
                 if self._activations_monitor_active:
                     self._stop_activations_monitor(stop_camera=False)
                 self._minigame_with_gestures = True
+                self.overlay.set_allowed_external_pids(set())
                 self.overlay.reset_position()
                 self.overlay.set_pause_button(CONTROL_PROTOTIPO.pause_button)
                 self.overlay.set_pretest_badge("", recognized=False)
@@ -2643,17 +2664,23 @@ class MainWindow(QMainWindow):
             self._minigame_focus_timer.stop()
             return
 
+        host_minimized = host.isMinimized() or (not host.isVisible())
         fg_pid = get_foreground_window_pid()
-        if fg_pid is not None:
-            in_focus = (fg_pid == os.getpid()) and (not host.isMinimized()) and host.isVisible()
-        else:
-            in_focus = (not host.isMinimized()) and host.isVisible()
+        other_app_focused = (fg_pid is not None) and (fg_pid != os.getpid())
 
-        if not in_focus:
+        if host_minimized:
             self.vision.set_sendinput_enabled(False)
             self.vision.release_all_inputs()
             self.overlay.set_focus_paused(True)
+            self.overlay.set_hidden_for_minimize(True)
+        elif other_app_focused:
+            self.vision.set_sendinput_enabled(False)
+            self.vision.release_all_inputs()
+            self.overlay.set_focus_paused(True)
+            self.overlay.set_hidden_for_background(True)
         else:
+            self.overlay.set_hidden_for_minimize(False)
+            self.overlay.set_hidden_for_background(False)
             self.overlay.set_focus_paused(False)
             self.vision.set_sendinput_enabled(True)
 
@@ -2919,6 +2946,9 @@ class MainWindow(QMainWindow):
                 self.vision.set_console_key_map(console_id)
                 if launcher.pid is not None:
                     self.vision.manager.set_foreground_guard({launcher.pid})
+                    self.overlay.set_allowed_external_pids({launcher.pid})
+                else:
+                    self.overlay.set_allowed_external_pids(set())
                 self.vision.set_game_paused(False)
 
                 self.overlay.reset_position()
@@ -2950,28 +2980,54 @@ class MainWindow(QMainWindow):
         finally:
             self._launching_game = False
 
+    def _sync_retroarch_overlay_visibility(self, has_focus: bool) -> None:
+        if not self._retroarch_session_with_gestures:
+            return
+        ra_pid = self._retroarch_launcher.pid if self._retroarch_launcher is not None else None
+        fg_pid = get_foreground_window_pid()
+        in_retroarch = has_focus or (ra_pid is not None and fg_pid == ra_pid)
+        in_mova = (fg_pid == os.getpid()) and (not self.isMinimized())
+
+        if in_retroarch:
+            self.overlay.set_hidden_for_minimize(False)
+            self.overlay.set_hidden_for_background(False)
+            self.overlay.set_focus_paused(False)
+            if self.overlay.isVisible():
+                self.overlay.raise_()
+            self.vision.set_sendinput_enabled(True)
+        elif in_mova:
+            self.overlay.set_hidden_for_minimize(False)
+            self.overlay.set_hidden_for_background(False)
+            self.vision.set_sendinput_enabled(False)
+            self.vision.release_all_inputs()
+            self.overlay.set_focus_paused(True)
+        elif fg_pid is not None:
+            # El foco pertenece a otra app externa distinta de RetroArch y MOVA (p. ej. navegador)
+            self.vision.set_sendinput_enabled(False)
+            self.vision.release_all_inputs()
+            self.overlay.set_focus_paused(True)
+            self.overlay.set_hidden_for_background(True)
+        else:
+            self.vision.set_sendinput_enabled(False)
+            self.vision.release_all_inputs()
+            self.overlay.set_focus_paused(True)
+
     def _poll_retroarch_session(self) -> None:
         if self._retroarch_launcher is None:
             self._retroarch_poll_timer.stop()
             return
         self._retroarch_launcher.poll()
+        if self._retroarch_launcher is not None and self._retroarch_session_with_gestures:
+            ra_pid = self._retroarch_launcher.pid
+            fg_pid = get_foreground_window_pid()
+            has_focus = (ra_pid is not None) and (fg_pid == ra_pid)
+            self._sync_retroarch_overlay_visibility(has_focus)
 
     def _on_retroarch_focus_changed(self, has_focus: bool) -> None:
         self.retroarch_view.set_session_state(
             True, has_focus=has_focus, title=self._retroarch_session_title
         )
-        if not self._retroarch_session_with_gestures:
-            return
-
-        if not has_focus:
-            self.vision.set_sendinput_enabled(False)
-            self.vision.release_all_inputs()
-            self.overlay.set_focus_paused(True)
-        else:
-            self.overlay.set_focus_paused(False)
-            if self.overlay.isVisible():
-                self.overlay.raise_()
-            self.vision.set_sendinput_enabled(True)
+        self._sync_retroarch_overlay_visibility(has_focus)
 
     def _stop_retroarch_session(self) -> None:
         self._retroarch_poll_timer.stop()
@@ -3001,6 +3057,8 @@ class MainWindow(QMainWindow):
         self._pretest_verified_for_next_launch = False
 
         self.vision.manager.set_foreground_guard(None)
+        self.vision.set_game_paused(False)
+        self.vision.release_all_inputs()
         self.vision.enter_standby(
             release_camera=(self._current_page_key() in self._PASSIVE_NAV_PAGES)
         )
@@ -3062,6 +3120,8 @@ class MainWindow(QMainWindow):
         self._last_live_state = None
         self._pretest_verified_for_next_launch = False
         self.vision.manager.set_foreground_guard(None)
+        self.vision.set_game_paused(False)
+        self.vision.release_all_inputs()
         self.vision.enter_standby(
             release_camera=(self._current_page_key() in self._PASSIVE_NAV_PAGES)
         )
@@ -3347,6 +3407,26 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         return resolved
+
+    def changeEvent(self, event) -> None:
+        if event.type() == QEvent.WindowStateChange:
+            overlay = getattr(self, "overlay", None)
+            if not self.isMinimized():
+                self._minimized_for_game = False
+                if (
+                    overlay is not None
+                    and getattr(self, "_active_game_window", None) is None
+                    and not self._is_retroarch_running()
+                ):
+                    overlay.set_hidden_for_minimize(False)
+            elif not getattr(self, "_minimized_for_game", False):
+                if (
+                    overlay is not None
+                    and getattr(self, "_active_game_window", None) is None
+                    and not self._is_retroarch_running()
+                ):
+                    overlay.set_hidden_for_minimize(True)
+        super().changeEvent(event)
 
     def closeEvent(self, event) -> None:
         if self._color_scheme_connected:

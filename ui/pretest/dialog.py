@@ -777,6 +777,19 @@ class PreTestView(QWidget):
     def _connect_vision(self) -> None:
         if self.vision is None or self.profile is None or self.controller is None:
             return
+        # Limpiar cualquier estado residual de partida previa o modo sin gestos (pausa / foco / teclas)
+        try:
+            self.vision.manager.set_foreground_guard(None)
+        except Exception:
+            pass
+        try:
+            self.vision.set_game_paused(False)
+        except Exception:
+            pass
+        try:
+            self.vision.release_all_inputs()
+        except Exception:
+            pass
         self.vision.load_profile(self.profile, self.vision.active_profile_path)
         if not self._vision_connected:
             self.vision.raw_features_ready.connect(self._on_raw_features)
@@ -790,9 +803,25 @@ class PreTestView(QWidget):
             self.overlay.force_close()
 
         self.vision.start(sendinput_enabled=False, recognition_enabled=True)
+        try:
+            self.vision.set_sendinput_enabled(False)
+            self.vision.set_recognition_enabled(True)
+        except Exception:
+            pass
         self._tick_timer.start()
         self._render_status(self.controller.status(time.perf_counter()))
         QTimer.singleShot(0, self.vision._poll_once)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if (
+            self.vision is not None
+            and self.profile is not None
+            and self.controller is not None
+            and not self.approved
+            and self.controller.phase not in (PreTestPhase.APPROVED, PreTestPhase.FAILED)
+        ):
+            self._connect_vision()
 
     def _disconnect_vision(self) -> None:
         if hasattr(self, "_tick_timer"):
@@ -1331,6 +1360,12 @@ class PreTestView(QWidget):
         self.guide_card.show()
         st = self.controller.retry_test(time.perf_counter())
         if self.vision is not None:
+            try:
+                self.vision.manager.set_foreground_guard(None)
+                self.vision.set_game_paused(False)
+            except Exception:
+                pass
+            self.vision.start(sendinput_enabled=False, recognition_enabled=True)
             self.vision.set_recognition_enabled(True)
         self._tick_timer.start()
         self._render_status(st)

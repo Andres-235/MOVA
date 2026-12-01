@@ -327,24 +327,6 @@ class SokobanGame(BaseMiniGame):
             Qt,
         )
 
-        if self.paused or self.game_over:
-            painter.fillRect(0, 0, width, height, QColor(10, 15, 30, 185))
-            painter.setPen(QColor("#F8FAFC"))
-            painter.setFont(QFont("Segoe UI", 24, QFont.Bold))
-            painter.drawText(
-                QRectF(0, height // 2 - 52, width, 42),
-                Qt.AlignCenter,
-                "PAUSA" if self.paused else "¡VICTORIA!",
-            )
-            painter.setPen(QColor("#CBD5E1"))
-            painter.setFont(QFont("Segoe UI", 12))
-            sub = (
-                "Pulsa Start para continuar"
-                if self.paused
-                else f"{self.status_message} Puntos: {self.score}. Pulsa A o Start para jugar de nuevo."
-            )
-            painter.drawText(QRectF(24, height // 2, width - 48, 36), Qt.AlignCenter, sub)
-
     def _draw_brick_wall(
         self,
         painter: Any,
