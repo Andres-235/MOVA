@@ -32,15 +32,15 @@
     }
   },
   "game_titles": {
-    "prototipo:pong": "pong",
-    "prototipo:sokoban": "sokoban",
+    "prototipo:pong": "Pong",
+    "prototipo:sokoban": "Sokoban",
     "prototipo:tictactoe": "tictactoe",
     "prototipo:snake": "snake",
     "atari2600:rom:sheepitup_ntsc": "rom:sheepitup_ntsc",
     "prototipo:game_2048": "game_2048"
   },
   "last_config_by_game": {
-    "prototipo:pong": "Configuración General C",
+    "prototipo:pong": "config5",
     "prototipo:sokoban": "Configuración General C",
     "prototipo:tictactoe": "config5",
     "prototipo:snake": "config5",

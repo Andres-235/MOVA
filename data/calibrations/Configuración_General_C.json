@@ -3,7 +3,7 @@
   "name": "Configuración General C",
   "console": "prototipo",
   "is_general": true,
-  "sensitivity": 0.54,
+  "sensitivity": 0.52,
   "deadzone_radius": 0.55,
   "debounce_frames": 3,
   "hold_confirm_ms": 600,

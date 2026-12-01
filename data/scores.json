@@ -3,9 +3,9 @@
     "default": {
       "snake": {
         "best_score": 90,
-        "sessions_gestos": 10,
+        "sessions_gestos": 11,
         "sessions_sin_gestos": 1,
-        "duration_s": 90.35,
+        "duration_s": 90.63,
         "gesture_counts": {
           "Sonreir amplio": 8,
           "Subir cejas": 12,
@@ -13,7 +13,7 @@
           "Bajar mirada": 17,
           "Girar cabeza derecha": 10
         },
-        "played_at": "2026-11-29T23:28:57.783223-05:00"
+        "played_at": "2026-11-30T15:39:01.158742-05:00"
       },
       "game_2048": {
         "best_score": 1256,
@@ -22,25 +22,33 @@
       },
       "sokoban": {
         "best_score": 900,
-        "sessions_gestos": 7,
+        "sessions_gestos": 10,
         "sessions_sin_gestos": 3,
-        "duration_s": 188.23,
+        "duration_s": 322.76,
         "gesture_counts": {
-          "Girar cabeza derecha": 7,
-          "Girar cabeza izquierda": 6,
+          "Girar cabeza derecha": 19,
+          "Girar cabeza izquierda": 15,
           "Subir cejas": 3,
-          "Bajar mirada": 1,
-          "guiñar ojo derecho": 11
+          "Bajar mirada": 13,
+          "guiñar ojo derecho": 24,
+          "levantar la cabeza": 10,
+          "Abrir la boca": 2
         },
-        "played_at": "2026-11-30T00:47:05.382051-05:00"
+        "played_at": "2026-11-30T16:25:52.579959-05:00"
       },
       "pong": {
         "best_score": 50,
-        "sessions_gestos": 3,
+        "sessions_gestos": 4,
         "sessions_sin_gestos": 2,
-        "duration_s": 87.49,
-        "gesture_counts": {},
-        "played_at": "2026-11-28T22:21:39.477088-05:00"
+        "duration_s": 127.42,
+        "gesture_counts": {
+          "Subir cejas": 8,
+          "Bajar mirada": 8,
+          "Sonreir amplio": 6,
+          "Girar cabeza derecha": 3,
+          "Abrir la boca": 1
+        },
+        "played_at": "2026-11-30T16:27:19.458086-05:00"
       },
       "tictactoe": {
         "best_score": 1100,
@@ -114,11 +122,11 @@
   },
   "last_played": {
     "default": {
-      "game_id": "tictactoe",
-      "title": "Tres en raya (Triqui)",
+      "game_id": "pong",
+      "title": "Pong",
       "console_id": "prototipo",
       "profile_name": "config5",
-      "timestamp": "2026-11-30T07:03:15.782288-05:00"
+      "timestamp": "2026-11-30T16:27:19.502318-05:00"
     }
   },
   "history": [
@@ -224,6 +232,72 @@
       },
       "played_at": "2026-11-30T07:03:15.721786-05:00",
       "duration_s": 43.81
+    },
+    {
+      "profile_name": "default",
+      "game_key": "sokoban",
+      "score": 0,
+      "mode": "gestos",
+      "gesture_counts": {
+        "Bajar mirada": 5,
+        "levantar la cabeza": 1,
+        "Girar cabeza izquierda": 1,
+        "Girar cabeza derecha": 1,
+        "guiñar ojo derecho": 5
+      },
+      "played_at": "2026-11-30T15:14:16.029553-05:00",
+      "duration_s": 57.51
+    },
+    {
+      "profile_name": "default",
+      "game_key": "sokoban",
+      "score": 0,
+      "mode": "gestos",
+      "gesture_counts": {
+        "Bajar mirada": 3
+      },
+      "played_at": "2026-11-30T15:15:49.271032-05:00",
+      "duration_s": 3.02
+    },
+    {
+      "profile_name": "default",
+      "game_key": "snake",
+      "score": 0,
+      "mode": "gestos",
+      "gesture_counts": {},
+      "played_at": "2026-11-30T15:39:01.158742-05:00",
+      "duration_s": 0.28
+    },
+    {
+      "profile_name": "default",
+      "game_key": "sokoban",
+      "score": 400,
+      "mode": "gestos",
+      "gesture_counts": {
+        "levantar la cabeza": 9,
+        "Girar cabeza derecha": 11,
+        "Abrir la boca": 2,
+        "Girar cabeza izquierda": 8,
+        "Bajar mirada": 4,
+        "guiñar ojo derecho": 8
+      },
+      "played_at": "2026-11-30T16:25:52.579959-05:00",
+      "duration_s": 74.0
+    },
+    {
+      "profile_name": "default",
+      "game_key": "pong",
+      "score": 10,
+      "mode": "gestos",
+      "gesture_counts": {
+        "Subir cejas": 8,
+        "Bajar mirada": 8,
+        "Sonreir amplio": 6,
+        "Girar cabeza derecha": 3,
+        "Abrir la boca": 1
+      },
+      "played_at": "2026-11-30T16:27:19.458086-05:00",
+      "duration_s": 39.93
     }
   ]
 }

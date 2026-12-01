@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import functools
 from typing import Any, Literal
 
 PROTOTYPE_BUTTONS = ("Arriba", "Abajo", "Izquierda", "Derecha", "A", "Start")
@@ -38,6 +39,130 @@ class BaseMiniGame(ABC):
         self.game_over: bool = False
         self.paused: bool = False
         self.status_message: str = ""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        orig_draw = cls.__dict__.get("draw")
+        if (
+            orig_draw is None
+            or getattr(orig_draw, "__isabstractmethod__", False)
+            or getattr(orig_draw, "_mova_overlay_wrapped", False)
+        ):
+            return
+
+        @functools.wraps(orig_draw)
+        def _wrapped_draw(
+            self: BaseMiniGame, surface: Any, width: int = 640, height: int = 480
+        ) -> None:
+            orig_draw(self, surface, width, height)
+            if self.game_over or self.paused:
+                self.draw_status_overlay(surface, width, height)
+
+        setattr(_wrapped_draw, "_mova_overlay_wrapped", True)
+        cls.draw = _wrapped_draw  # type: ignore[method-assign]
+
+    def draw_status_overlay(
+        self, surface: Any, width: int = 640, height: int = 480
+    ) -> None:
+        """Dibuja un panel oscuro semitransparente redondeado detrás de PAUSA / FIN DE LA PARTIDA."""
+        if not (self.game_over or self.paused):
+            return
+        if surface is None or not hasattr(surface, "drawRoundedRect"):
+            return
+        try:
+            from PySide6.QtCore import QRectF, Qt
+            from PySide6.QtGui import QBrush, QColor, QFont, QPen
+        except Exception:
+            return
+
+        w = max(1.0, float(width))
+        h = max(1.0, float(height))
+
+        surface.save()
+        try:
+            # Oscurecimiento suave del tablero para aislar sprites y textos subyacentes
+            surface.fillRect(0, 0, int(w), int(h), QColor(10, 12, 18, 130))
+
+            card_w = min(460.0, max(310.0, w * 0.62))
+            card_h = 176.0 if self.game_over else 150.0
+            card_x = (w - card_w) / 2.0
+            card_y = (h - card_h) / 2.0
+            card_rect = QRectF(card_x, card_y, card_w, card_h)
+
+            # Tarjeta oscura semitransparente (~86% opacidad), radio 14 px, borde sutil
+            surface.setBrush(QBrush(QColor(15, 19, 28, 220)))
+            surface.setPen(QPen(QColor(148, 163, 184, 115), 1.5))
+            surface.drawRoundedRect(card_rect, 14.0, 14.0)
+
+            title_font = QFont("Segoe UI", 18, QFont.Bold)
+            sub_font = QFont("Segoe UI", 11, QFont.DemiBold)
+            hint_font = QFont("Segoe UI", 10, QFont.Bold)
+
+            if self.game_over:
+                surface.setFont(title_font)
+                surface.setPen(QColor("#F8FAFC"))
+                surface.drawText(
+                    QRectF(card_x + 16, card_y + 18, card_w - 32, 38),
+                    Qt.AlignCenter,
+                    "FIN DE LA PARTIDA",
+                )
+
+                clean_msg = str(self.status_message or "").strip()
+                if clean_msg and str(self.score) not in clean_msg:
+                    sub_text = f"{clean_msg}  ·  Puntos: {self.score}"
+                elif clean_msg:
+                    sub_text = clean_msg
+                else:
+                    sub_text = f"Puntuación final: {self.score}"
+                surface.setFont(sub_font)
+                surface.setPen(QColor("#E2E8F0"))
+                surface.drawText(
+                    QRectF(card_x + 18, card_y + 62, card_w - 36, 30),
+                    Qt.AlignCenter,
+                    sub_text,
+                )
+
+                pill_rect = QRectF(card_x + 24, card_y + card_h - 54, card_w - 48, 36)
+                surface.setBrush(QBrush(QColor(10, 132, 255, 44)))
+                surface.setPen(QPen(QColor(96, 165, 250, 165), 1.2))
+                surface.drawRoundedRect(pill_rect, 10.0, 10.0)
+                surface.setFont(hint_font)
+                surface.setPen(QColor("#E0F2FE"))
+                surface.drawText(
+                    pill_rect,
+                    Qt.AlignCenter,
+                    "↻  Pulsa A o Espacio para reiniciar",
+                )
+            else:
+                surface.setFont(title_font)
+                surface.setPen(QColor("#F8FAFC"))
+                surface.drawText(
+                    QRectF(card_x + 16, card_y + 18, card_w - 32, 38),
+                    Qt.AlignCenter,
+                    "PAUSA",
+                )
+
+                surface.setFont(sub_font)
+                surface.setPen(QColor("#CBD5E1"))
+                surface.drawText(
+                    QRectF(card_x + 18, card_y + 58, card_w - 36, 26),
+                    Qt.AlignCenter,
+                    "Partida en pausa",
+                )
+
+                pill_rect = QRectF(card_x + 24, card_y + card_h - 50, card_w - 48, 34)
+                surface.setBrush(QBrush(QColor(148, 163, 184, 34)))
+                surface.setPen(QPen(QColor(148, 163, 184, 120), 1.0))
+                surface.drawRoundedRect(pill_rect, 10.0, 10.0)
+                surface.setFont(hint_font)
+                surface.setPen(QColor("#E2E8F0"))
+                surface.drawText(
+                    pill_rect,
+                    Qt.AlignCenter,
+                    "▶  Pulsa Start o Enter para continuar",
+                )
+        finally:
+            surface.restore()
 
     def toggle_pause(self) -> None:
         """Alterna pausa excepto si la partida ya terminó (F.3.4)."""

@@ -18,12 +18,14 @@ from __future__ import annotations
 from typing import Optional
 
 import numpy as np
-from PySide6.QtCore import QPoint, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMainWindow,
     QPushButton,
     QSlider,
     QVBoxLayout,
@@ -201,17 +203,10 @@ class _OverlayVideoCanvas(QWidget):
             painter.setBrush(Qt.NoBrush)
             painter.drawArc(rect, 90 * 16, int(-360.0 * prog * 16))
 
-            painter.setPen(QColor("#eef0f5"))
-            painter.setFont(QFont("Segoe UI", 8, QFont.Bold))
+            painter.setPen(QColor("#F8FAFC"))
+            painter.setFont(QFont("Segoe UI", 11, QFont.Bold))
             sym = _BUTTON_SYMBOLS.get(self._hold_button, self._hold_button[:2])
-            painter.drawText(QRectF(cx - r, cy - r, 2 * r, r + 4), Qt.AlignCenter, sym)
-            painter.setFont(QFont("Segoe UI", 7))
-            painter.setPen(ring_color)
-            painter.drawText(
-                QRectF(cx - r, cy - 2, 2 * r, r),
-                Qt.AlignCenter,
-                f"{self._hold_ms}ms",
-            )
+            painter.drawText(rect, Qt.AlignCenter, sym)
 
         # Alerta visual al perder el rostro (R9.4, R10.11, R10.19) — sin pausar el juego
         if not self._face_detected:
@@ -260,6 +255,9 @@ class FloatingCameraOverlay(QWidget):
         super().__init__(parent)
         self.locked_for_game: bool = False
         self._drag_offset: Optional[QPoint] = None
+        self._should_be_visible: bool = False
+        self._hidden_by_minimize: bool = False
+        self._app_filter_installed: bool = False
 
         self.setWindowFlags(
             Qt.Tool
@@ -268,11 +266,13 @@ class FloatingCameraOverlay(QWidget):
             | Qt.WindowDoesNotAcceptFocus
         )
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        if hasattr(Qt, "WA_MacAlwaysShowToolWindow"):
+            self.setAttribute(Qt.WA_MacAlwaysShowToolWindow, True)
         self.setFixedSize(LAYOUT.overlay_width, LAYOUT.overlay_height)
         self.setStyleSheet(
             "FloatingCameraOverlay, QFrame#overlayRoot { "
-            "background-color: #161a22; "
-            "border: 1px solid #262c39; "
+            "background-color: #161A23; "
+            "border: 1px solid #2A2F3A; "
             "border-radius: 14px; }"
         )
 
@@ -295,7 +295,7 @@ class FloatingCameraOverlay(QWidget):
         sens_row = QHBoxLayout()
         sens_row.setSpacing(6)
         lbl_s = QLabel("Sens.")
-        lbl_s.setStyleSheet("color: #8b93a4; font-size: 11px; font-weight: 600; border: none;")
+        lbl_s.setStyleSheet("color: #CBD5E1; font-size: 12px; font-weight: 600; border: none;")
         sens_row.addWidget(lbl_s)
 
         self.slider_sens = QSlider(Qt.Horizontal)
@@ -306,30 +306,32 @@ class FloatingCameraOverlay(QWidget):
         sens_row.addWidget(self.slider_sens, stretch=1)
 
         self.lbl_sens_val = QLabel(f"{int(round(initial_sensitivity * 100))}%")
-        self.lbl_sens_val.setFixedWidth(34)
-        self.lbl_sens_val.setStyleSheet("color: #0a84ff; font-size: 11px; font-weight: 700; border: none;")
+        self.lbl_sens_val.setFixedWidth(36)
+        self.lbl_sens_val.setStyleSheet("color: #93C5FD; font-size: 12px; font-weight: 700; border: none;")
         sens_row.addWidget(self.lbl_sens_val)
         vbox.addLayout(sens_row)
 
-        # Accesos rápidos: Recalibrar 1 botón y Jugar sin gestos
+        # Accesos rápidos: Recalibrar 1 botón y Jugar sin gestos (botón único unificado)
         actions_row = QHBoxLayout()
         actions_row.setSpacing(6)
 
         self.btn_recal = QPushButton("Recalibrar 1 botón")
         self.btn_recal.setFocusPolicy(Qt.NoFocus)
+        self.btn_recal.setCursor(Qt.PointingHandCursor)
         self.btn_recal.setStyleSheet(
-            "QPushButton { background-color: #1f2430; color: #eef0f5; border: 1px solid #262c39; "
-            "border-radius: 8px; padding: 5px 8px; font-size: 11px; font-weight: 600; } "
-            "QPushButton:hover { border-color: #0a84ff; background-color: #252b39; }"
+            "QPushButton { background-color: #1E2430; color: #F3F4F6; border: 1px solid #3A4150; "
+            "border-radius: 8px; padding: 5px 8px; font-size: 11.5px; font-weight: 600; } "
+            "QPushButton:hover { border-color: #60A5FA; background-color: #252B3B; }"
         )
         self.btn_recal.clicked.connect(self.recalibrate_button_requested.emit)
         actions_row.addWidget(self.btn_recal)
 
-        self.btn_no_gestures = QPushButton("Sin gestos")
+        self.btn_no_gestures = QPushButton("Jugar sin gestos")
         self.btn_no_gestures.setFocusPolicy(Qt.NoFocus)
+        self.btn_no_gestures.setCursor(Qt.PointingHandCursor)
         self.btn_no_gestures.setStyleSheet(
-            "QPushButton { background-color: rgba(255, 159, 10, 0.18); color: #ff9f0a; border: 1px solid #ff9f0a; "
-            "border-radius: 8px; padding: 5px 8px; font-size: 11px; font-weight: 700; } "
+            "QPushButton { background-color: rgba(255, 159, 10, 0.18); color: #FBBF24; border: 1px solid #F59E0B; "
+            "border-radius: 8px; padding: 5px 8px; font-size: 11.5px; font-weight: 700; } "
             "QPushButton:hover { background-color: rgba(255, 159, 10, 0.28); }"
         )
         self.btn_no_gestures.clicked.connect(self.no_gestures_requested.emit)
@@ -339,6 +341,11 @@ class FloatingCameraOverlay(QWidget):
         outer.addWidget(frame)
         self.reset_position()
         self.setVisible(False)
+
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+            self._app_filter_installed = True
 
     def reset_position(self) -> None:
         """Coloca la ventana en la esquina superior izquierda (R10.2, R10.12)."""
@@ -378,11 +385,74 @@ class FloatingCameraOverlay(QWidget):
     def set_pause_button(self, button_name: str) -> None:
         self.canvas.set_pause_button(button_name)
 
+    def setVisible(self, visible: bool) -> None:
+        if visible:
+            self._should_be_visible = True
+            self._hidden_by_minimize = False
+        elif not self._hidden_by_minimize:
+            self._should_be_visible = False
+        super().setVisible(visible)
+
     def force_close(self) -> None:
         """Cierre controlado al terminar la partida o pasar a «Jugar sin gestos» (R10.10)."""
         self.locked_for_game = False
+        self._should_be_visible = False
+        self._hidden_by_minimize = False
         self.canvas.set_focus_paused(False)
-        self.hide()
+        super().setVisible(False)
+
+    def _sync_visibility_with_mova_windows(self) -> None:
+        """Oculta la cámara únicamente cuando el usuario minimiza MOVA; nunca por pérdida de foco."""
+        if not self._should_be_visible:
+            return
+        app = QApplication.instance()
+        if app is None:
+            return
+
+        game_windows: list[QMainWindow] = []
+        main_windows: list[QMainWindow] = []
+        for w in app.topLevelWidgets():
+            if w is self or not isinstance(w, QMainWindow):
+                continue
+            if type(w).__name__ == "GameHostWindow":
+                game_windows.append(w)
+            else:
+                main_windows.append(w)
+
+        if game_windows:
+            mova_minimized = all(w.isMinimized() for w in game_windows)
+        elif main_windows:
+            # Si MainWindow se minimizó automáticamente para RetroArch (`_minimized_for_game=True`),
+            # la cámara DEBE permanecer visible encima del emulador.
+            mova_minimized = all(
+                w.isMinimized() and not bool(getattr(w, "_minimized_for_game", False))
+                for w in main_windows
+            )
+        else:
+            mova_minimized = False
+
+        if mova_minimized:
+            if self.isVisible():
+                self._hidden_by_minimize = True
+                super().setVisible(False)
+        else:
+            if self._hidden_by_minimize:
+                self._hidden_by_minimize = False
+                super().setVisible(True)
+                self.raise_()
+
+    def eventFilter(self, obj, event) -> bool:
+        etype = event.type()
+        # Nunca ocultar al perder foco de ventana (p. ej. RetroArch tiene el foco durante la partida)
+        if etype in (QEvent.ApplicationDeactivate, QEvent.WindowDeactivate):
+            return False
+        if obj is not self and isinstance(obj, QMainWindow):
+            if etype == QEvent.WindowStateChange:
+                self._sync_visibility_with_mova_windows()
+            elif etype == QEvent.Close and type(obj).__name__ == "GameHostWindow":
+                if self.locked_for_game:
+                    self.force_close()
+        return super().eventFilter(obj, event)
 
     def _on_slider_changed(self, value: int) -> None:
         self.lbl_sens_val.setText(f"{value}%")

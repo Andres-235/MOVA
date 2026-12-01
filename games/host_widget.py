@@ -12,8 +12,9 @@ import time
 from typing import Callable, Mapping, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QKeyEvent, QPainter
+from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPen
 from PySide6.QtWidgets import (
+    QDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -25,6 +26,164 @@ from PySide6.QtWidgets import (
 
 from .base import BaseMiniGame, GameEvent
 from .scores import ScoreStore
+
+_FALLBACK_DARK_COLORS: dict[str, str] = {
+    "theme": "dark",
+    "bg_surface": "#161A23",
+    "border": "#2A2F3A",
+    "border_strong": "#3A4150",
+    "text_primary": "#F3F4F6",
+    "text_secondary": "#C5CBD8",
+    "accent": "#0A84FF",
+    "accent_hover": "#2997FF",
+    "text_on_accent": "#FFFFFF",
+    "primary_focus_border": "#FFFFFF",
+    "warning": "#FF9F0A",
+    "warning_text": "#FF9F0A",
+    "danger": "#FF453A",
+    "danger_bg": "rgba(255, 69, 58, 0.16)",
+    "danger_text": "#FF453A",
+}
+
+
+def _theme_colors() -> Mapping[str, str]:
+    try:
+        from ui.theme.layout import COLORS
+
+        return COLORS
+    except Exception:
+        return _FALLBACK_DARK_COLORS
+
+
+def _relative_luminance(color: QColor) -> float:
+    def _lin(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    return (
+        0.2126 * _lin(color.redF())
+        + 0.7152 * _lin(color.greenF())
+        + 0.0722 * _lin(color.blueF())
+    )
+
+
+class _HighContrastGamePainter(QPainter):
+    """QPainter que garantiza fuente >= 13 px y contraste >= 4.5:1 en textos HUD sobre fondo oscuro."""
+
+    def drawText(self, *args, **kwargs):  # type: ignore[override]
+        old_font = QFont(self.font())
+        old_pen = QPen(self.pen())
+        font_changed = False
+        pen_changed = False
+
+        px = old_font.pixelSize()
+        pt = old_font.pointSizeF()
+        if px > 0 and px < 13:
+            boosted_font = QFont(old_font)
+            boosted_font.setPixelSize(13)
+            super().setFont(boosted_font)
+            font_changed = True
+        elif px <= 0 and pt > 0.0 and pt < 10.0:
+            boosted_font = QFont(old_font)
+            boosted_font.setPointSizeF(10.5)
+            super().setFont(boosted_font)
+            font_changed = True
+
+        col = old_pen.color()
+        lum = _relative_luminance(col)
+        # Eleva textos grises apagados de bajo contraste sobre fondo oscuro sin alterar texto oscuro sobre fondos claros
+        if 0.06 <= lum < 0.36 and col.saturation() < 80:
+            boosted_pen = QPen(old_pen)
+            boosted_pen.setColor(QColor("#E2E8F0"))
+            super().setPen(boosted_pen)
+            pen_changed = True
+
+        try:
+            return super().drawText(*args, **kwargs)
+        finally:
+            if font_changed:
+                super().setFont(old_font)
+            if pen_changed:
+                super().setPen(old_pen)
+
+
+class _ConfirmExitDialog(QDialog):
+    """Diálogo accesible de confirmación de salida con foco inicial seguro en «Seguir jugando»."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        colors = _theme_colors()
+        self.setWindowTitle("¿Salir de la partida?")
+        self.setModal(True)
+        self.setMinimumWidth(400)
+        self.setStyleSheet(
+            f"QDialog {{ background-color: {colors['bg_surface']}; "
+            f"color: {colors['text_primary']}; }}"
+        )
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(14)
+
+        lbl_title = QLabel("¿Salir de la partida?", self)
+        lbl_title.setStyleSheet(
+            f"color: {colors['text_primary']}; font-size: 18px; font-weight: 800; "
+            "border: none; background: transparent;"
+        )
+        lay.addWidget(lbl_title)
+
+        lbl_body = QLabel(
+            "Hay una partida en curso. Si sales ahora, regresarás al menú principal.",
+            self,
+        )
+        lbl_body.setWordWrap(True)
+        lbl_body.setStyleSheet(
+            f"color: {colors['text_secondary']}; font-size: 14px; font-weight: 500; "
+            "border: none; background: transparent;"
+        )
+        lay.addWidget(lbl_body)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 6, 0, 0)
+        btn_row.setSpacing(10)
+
+        self.btn_leave = QPushButton("Salir al menú", self)
+        self.btn_leave.setProperty("variant", "ghost")
+        self.btn_leave.setCursor(Qt.PointingHandCursor)
+        self.btn_leave.setMinimumHeight(44)
+        self.btn_leave.setAutoDefault(False)
+        self.btn_leave.setDefault(False)
+        self.btn_leave.setStyleSheet(
+            "QPushButton { background-color: transparent; "
+            f"color: {colors['danger_text']}; border: 1.5px solid {colors['border_strong']}; "
+            "border-radius: 10px; padding: 8px 18px; font-size: 14px; font-weight: 700; "
+            "min-height: 44px; } "
+            f"QPushButton:hover {{ background-color: {colors['danger_bg']}; "
+            f"border-color: {colors['danger']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {colors['accent']}; }}"
+        )
+        self.btn_leave.clicked.connect(self.accept)
+        btn_row.addWidget(self.btn_leave, stretch=1)
+
+        self.btn_stay = QPushButton("Seguir jugando", self)
+        self.btn_stay.setProperty("variant", "primary")
+        self.btn_stay.setCursor(Qt.PointingHandCursor)
+        self.btn_stay.setMinimumHeight(44)
+        self.btn_stay.setAutoDefault(True)
+        self.btn_stay.setDefault(True)
+        self.btn_stay.setStyleSheet(
+            f"QPushButton {{ background-color: {colors['accent']}; "
+            f"color: {colors['text_on_accent']}; border: 2px solid {colors['accent']}; "
+            "border-radius: 10px; padding: 8px 18px; font-size: 14px; font-weight: 700; "
+            "min-height: 44px; } "
+            f"QPushButton:hover {{ background-color: {colors['accent_hover']}; "
+            f"border-color: {colors['accent_hover']}; }} "
+            f"QPushButton:focus {{ border: 2px solid {colors['primary_focus_border']}; }}"
+        )
+        self.btn_stay.clicked.connect(self.reject)
+        btn_row.addWidget(self.btn_stay, stretch=1)
+
+        lay.addLayout(btn_row)
+        self.btn_stay.setFocus()
 
 # Mapa de teclas Qt -> botón lógico del control prototipo (6 entradas, A3.2)
 # Coincide 1:1 con CONTROL_PROTOTIPO.default_key_map (SendInputSink) + alias cómodos en modo teclado
@@ -156,7 +315,7 @@ class GameCanvasWidget(QWidget):
             self.score_changed.emit(self.game.score)
 
     def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
+        painter = _HighContrastGamePainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         self.game.draw(painter, self.width(), self.height())
         painter.end()
@@ -213,57 +372,56 @@ class GameHostWindow(QMainWindow):
         root.setContentsMargins(14, 12, 14, 12)
         root.setSpacing(10)
 
-        # Barra superior compacta del juego
+        # Barra superior compacta del juego (alto contraste sobre fondo oscuro)
         top_bar = QHBoxLayout()
         mode_tag = (
-            "Modo: Jugar sin gestos (Teclado)"
+            "Modo: jugar sin gestos (teclado)"
             if self.mode == "sin_gestos"
-            else f"Modo: Gestos faciales ({profile_name})"
+            else "Modo: gestos faciales"
         )
         self.lbl_mode = QLabel(mode_tag)
         self.lbl_mode.setStyleSheet(
-            "background-color: #161a22; color: #0a84ff; border: 1px solid #262c39; "
-            "padding: 6px 12px; border-radius: 10px; font-weight: 700; font-size: 12.5px;"
+            "background-color: #161A23; color: #93C5FD; border: 1px solid #2A2F3A; "
+            "padding: 6px 12px; border-radius: 10px; font-weight: 700; font-size: 13.5px;"
         )
         top_bar.addWidget(self.lbl_mode)
 
         best = self.score_store.get_high_score(game.score_key, profile_name=profile_name)
         self.lbl_best = QLabel(f"Récord: {best}")
-        self.lbl_best.setStyleSheet("color: #ff9f0a; font-weight: 700; padding: 0 8px; font-size: 13px;")
+        self.lbl_best.setStyleSheet(
+            "color: #FBBF24; font-weight: 700; padding: 0 8px; font-size: 14px;"
+        )
         top_bar.addWidget(self.lbl_best)
 
         top_bar.addStretch()
 
-        if self.mode == "gestos":
-            self.btn_no_gestures = QPushButton("Jugar sin gestos")
-            self.btn_no_gestures.setFocusPolicy(Qt.NoFocus)
-            self.btn_no_gestures.setStyleSheet(
-                "QPushButton { background-color: #1f2430; color: #eef0f5; border: 1px solid #262c39; "
-                "padding: 7px 14px; border-radius: 10px; font-weight: 600; } "
-                "QPushButton:hover { border-color: #0a84ff; }"
-            )
-            self.btn_no_gestures.clicked.connect(self._request_no_gestures)
-            top_bar.addWidget(self.btn_no_gestures)
-
-        btn_reset = QPushButton("Reiniciar")
-        btn_reset.setFocusPolicy(Qt.NoFocus)
-        btn_reset.setStyleSheet(
-            "QPushButton { background-color: #1f2430; color: #eef0f5; padding: 7px 14px; "
-            "border: 1px solid #262c39; border-radius: 10px; font-weight: 600; } "
-            "QPushButton:hover { border-color: #0a84ff; }"
+        self.btn_reset = QPushButton("Reiniciar")
+        self.btn_reset.setFocusPolicy(Qt.NoFocus)
+        self.btn_reset.setCursor(Qt.PointingHandCursor)
+        self.btn_reset.setMinimumHeight(38)
+        self.btn_reset.setStyleSheet(
+            "QPushButton { background-color: #1E2430; color: #F3F4F6; padding: 7px 14px; "
+            "border: 1px solid #3A4150; border-radius: 10px; font-weight: 600; font-size: 13.5px; } "
+            "QPushButton:hover { border-color: #60A5FA; background-color: #252B3B; }"
         )
-        btn_reset.clicked.connect(self._reset_game)
-        top_bar.addWidget(btn_reset)
+        self.btn_reset.clicked.connect(self._reset_game)
+        top_bar.addWidget(self.btn_reset)
 
-        btn_exit = QPushButton("Salir al menú")
-        btn_exit.setFocusPolicy(Qt.NoFocus)
-        btn_exit.setStyleSheet(
-            "QPushButton { background-color: #ff453a; color: #ffffff; padding: 7px 14px; "
-            "border: none; border-radius: 10px; font-weight: 700; } "
-            "QPushButton:hover { background-color: #ff5e54; }"
+        colors = _theme_colors()
+        warn_col = colors["warning_text"] if colors.get("theme") != "light" else colors["warning"]
+        self.btn_exit = QPushButton("Salir al menú")
+        self.btn_exit.setProperty("variant", "ghost")
+        self.btn_exit.setFocusPolicy(Qt.NoFocus)
+        self.btn_exit.setCursor(Qt.PointingHandCursor)
+        self.btn_exit.setMinimumHeight(38)
+        self.btn_exit.setStyleSheet(
+            "QPushButton { background-color: transparent; "
+            f"color: {warn_col}; padding: 7px 14px; "
+            "border: 1px solid #3A4150; border-radius: 10px; font-weight: 700; font-size: 13.5px; } "
+            f"QPushButton:hover {{ background-color: rgba(255, 159, 10, 0.14); border-color: {warn_col}; }}"
         )
-        btn_exit.clicked.connect(self.close)
-        top_bar.addWidget(btn_exit)
+        self.btn_exit.clicked.connect(self._on_exit_clicked)
+        top_bar.addWidget(self.btn_exit)
         root.addLayout(top_bar)
 
         # Lienzo de juego
@@ -278,11 +436,13 @@ class GameHostWindow(QMainWindow):
         self.canvas.button_pressed.connect(self._on_canvas_button_pressed)
         root.addWidget(self.canvas, stretch=1)
 
-        # Pie con controles del prototipo
+        # Pie con controles del prototipo (>= 13 px, alto contraste >= 4.5:1)
         self.lbl_controls = QLabel(
             f"Controles: {game.controls_hint}   |   Teclado: Flechas/WASD, Z/Espacio = A, Enter = Start"
         )
-        self.lbl_controls.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        self.lbl_controls.setStyleSheet(
+            "color: #CBD5E1; font-size: 13.5px; font-weight: 500; padding: 2px 4px;"
+        )
         self.lbl_controls.setAlignment(Qt.AlignCenter)
         root.addWidget(self.lbl_controls)
 
@@ -291,9 +451,30 @@ class GameHostWindow(QMainWindow):
 
     def set_keyboard_only_mode(self) -> None:
         self.mode = "sin_gestos"
-        self.lbl_mode.setText("Modo: Jugar sin gestos (Teclado)")
-        if hasattr(self, "btn_no_gestures"):
-            self.btn_no_gestures.hide()
+        self.lbl_mode.setText("Modo: jugar sin gestos (teclado)")
+        self.canvas.setFocus()
+
+    def _on_exit_clicked(self) -> None:
+        if self.game.game_over:
+            self.close()
+            return
+        was_paused = self.game.paused
+        self.canvas.release_all_buttons()
+        if not was_paused:
+            self.game.paused = True
+            self._handle_pause_changed(True)
+            self.canvas.update()
+
+        dlg = _ConfirmExitDialog(self)
+        should_exit = dlg.exec() == QDialog.Accepted
+        if should_exit:
+            self.close()
+            return
+
+        if not was_paused:
+            self.game.paused = False
+            self._handle_pause_changed(False)
+            self.canvas.update()
         self.canvas.setFocus()
 
     def _request_no_gestures(self) -> None:
