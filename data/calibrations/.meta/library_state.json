@@ -32,12 +32,12 @@
     }
   },
   "game_titles": {
-    "prototipo:pong": "pong",
-    "prototipo:sokoban": "sokoban",
-    "prototipo:tictactoe": "tictactoe",
-    "prototipo:snake": "La culebrita (Snake)",
+    "prototipo:pong": "Pong",
+    "prototipo:sokoban": "Sokoban",
+    "prototipo:tictactoe": "Tres en raya (Triqui)",
+    "prototipo:snake": "snake",
     "atari2600:rom:sheepitup_ntsc": "rom:sheepitup_ntsc",
-    "prototipo:game_2048": "game_2048"
+    "prototipo:game_2048": "2048"
   },
   "last_config_by_game": {
     "prototipo:pong": "config5",

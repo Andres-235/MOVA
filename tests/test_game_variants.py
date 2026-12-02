@@ -981,6 +981,7 @@ def test_extended_pause_a_guard_on_open_and_after_exit():
     from games.tictactoe import TicTacToeGame
 
     game = TicTacToeGame(variant="extended", hold_confirm_ms=500)
+    game.close_internal_menu()
     assert game.paused is False
 
     # Mantener A ANTES de abrir el menú de pausa
@@ -1687,3 +1688,401 @@ def test_game_2048_standard_preserved_and_extended_5x5_undo_infinite(qapp):
         painter = QPainter(img)
         g.draw(painter, 640, 480)
         painter.end()
+
+
+# ---------------------------------------------------------------------------
+# 11. Variante Estándar vs. Extendido en Sokoban + verificación matemática BFS
+# ---------------------------------------------------------------------------
+
+
+def _solve_sokoban_bfs(
+    raw_level: tuple[str, ...], *, max_states: int = 200_000
+) -> list[str] | None:
+    """Solver de búsqueda en anchura (BFS) para Sokoban clásico y con baldosas de hielo ('I')."""
+    from collections import deque
+
+    dirs = (
+        ("Arriba", 0, -1),
+        ("Abajo", 0, 1),
+        ("Izquierda", -1, 0),
+        ("Derecha", 1, 0),
+    )
+
+    walls: set[tuple[int, int]] = set()
+    goals: set[tuple[int, int]] = set()
+    boxes0: set[tuple[int, int]] = set()
+    ice: set[tuple[int, int]] = set()
+    player0: tuple[int, int] | None = None
+    grid_h = len(raw_level)
+    grid_w = max(len(row) for row in raw_level)
+
+    for y, row in enumerate(raw_level):
+        for x, ch in enumerate(row):
+            if ch == "#":
+                walls.add((x, y))
+            elif ch == ".":
+                goals.add((x, y))
+            elif ch == "$":
+                boxes0.add((x, y))
+            elif ch == "*":
+                boxes0.add((x, y))
+                goals.add((x, y))
+            elif ch == "@":
+                player0 = (x, y)
+            elif ch == "+":
+                player0 = (x, y)
+                goals.add((x, y))
+            elif ch == "I":
+                ice.add((x, y))
+
+    if player0 is None or not goals or len(boxes0) != len(goals):
+        return None
+
+    # Esquinas sin objetivo rodeadas por dos muros ortogonales son deadlocks irreversibles
+    dead_corners: set[tuple[int, int]] = set()
+    for y in range(grid_h):
+        for x in range(grid_w):
+            if (x, y) in walls or (x, y) in goals:
+                continue
+            up = (x, y - 1) in walls
+            dn = (x, y + 1) in walls
+            lt = (x - 1, y) in walls
+            rt = (x + 1, y) in walls
+            if (up or dn) and (lt or rt):
+                dead_corners.add((x, y))
+
+    def _slide(
+        start: tuple[int, int],
+        dx: int,
+        dy: int,
+        blocked_boxes: frozenset[tuple[int, int]],
+    ) -> tuple[int, int]:
+        cx, cy = start
+        while (cx, cy) in ice:
+            tx, ty = cx + dx, cy + dy
+            if (
+                not (0 <= tx < grid_w and 0 <= ty < grid_h)
+                or (tx, ty) in walls
+                or (tx, ty) in blocked_boxes
+            ):
+                break
+            cx, cy = tx, ty
+        return (cx, cy)
+
+    initial_boxes = frozenset(boxes0)
+    if goals.issubset(initial_boxes):
+        return []
+
+    start_state = (player0, initial_boxes)
+    queue: deque[tuple[tuple[int, int], frozenset[tuple[int, int]]]] = deque(
+        [start_state]
+    )
+    parents: dict[
+        tuple[tuple[int, int], frozenset[tuple[int, int]]],
+        tuple[tuple[tuple[int, int], frozenset[tuple[int, int]]], str] | None,
+    ] = {start_state: None}
+
+    while queue:
+        state = queue.popleft()
+        (px, py), boxes = state
+        if len(parents) > max_states:
+            return None
+
+        for move_name, dx, dy in dirs:
+            nx, ny = px + dx, py + dy
+            if not (0 <= nx < grid_w and 0 <= ny < grid_h) or (nx, ny) in walls:
+                continue
+
+            if (nx, ny) in boxes:
+                bx, by = nx + dx, ny + dy
+                if (
+                    not (0 <= bx < grid_w and 0 <= by < grid_h)
+                    or (bx, by) in walls
+                    or (bx, by) in boxes
+                ):
+                    continue
+                remaining = boxes - {(nx, ny)}
+                if (bx, by) in ice:
+                    final_box = _slide((bx, by), dx, dy, remaining)
+                    next_player = (px, py)
+                else:
+                    final_box = (bx, by)
+                    next_player = (nx, ny)
+                if final_box in dead_corners:
+                    continue
+                next_boxes = remaining | {final_box}
+            else:
+                if (nx, ny) in ice:
+                    next_player = _slide((nx, ny), dx, dy, boxes)
+                else:
+                    next_player = (nx, ny)
+                next_boxes = boxes
+
+            if goals.issubset(next_boxes):
+                solution = [move_name]
+                cur = state
+                while parents[cur] is not None:
+                    prev_state, prev_move = parents[cur]  # type: ignore[misc]
+                    solution.append(prev_move)
+                    cur = prev_state
+                solution.reverse()
+                return solution
+
+            next_state = (next_player, next_boxes)
+            if next_state not in parents:
+                parents[next_state] = (state, move_name)
+                queue.append(next_state)
+
+    return None
+
+
+def test_sokoban_standard_keeps_10_levels_without_menu_or_ice(qapp):
+    from PySide6.QtGui import QImage, QPainter
+    from games.base import GameEvent
+    from games.sokoban import SOKOBAN_LEVELS, SokobanGame
+
+    game = SokobanGame(variant="standard")
+    assert game.variant == GAME_VARIANT_STANDARD
+    assert len(game.levels) == 10
+    assert game.levels == SOKOBAN_LEVELS
+    assert game.in_internal_menu is False
+    assert game.is_menu_active() is False
+    assert game.get_internal_menu_options() == ()
+    assert game.ice == set()
+    assert all("I" not in row for lvl in game.levels for row in lvl)
+
+    # Pausa simple intacta
+    game.handle_event(GameEvent("press", "Start"))
+    assert game.paused is True
+    assert game.is_pause_menu_active() is False
+    game.handle_event(GameEvent("press", "Start"))
+    assert game.paused is False
+
+    # En estándar, pulsar A una sola vez reinicia el nivel actual inmediatamente
+    start_pos = game.player
+    assert game.move_player("Arriba") is True
+    assert game.player != start_pos
+    game.handle_event(GameEvent("press", "A"))
+    assert game.player == start_pos
+    assert game.moves == 0
+
+    # Ninguno de los 10 niveles estándar activa hielo al cargarse
+    for idx in range(10):
+        game._load_level(idx)
+        assert game.ice == set()
+
+    img = QImage(640, 480, QImage.Format_ARGB32)
+    painter = QPainter(img)
+    game.draw(painter, 640, 480)
+    painter.end()
+
+
+def test_sokoban_extended_menu_ice_mechanics_hold_restart_and_metadata(qapp):
+    from PySide6.QtGui import QImage, QPainter
+    from games.base import GameEvent
+    from games.sokoban import (
+        SOKOBAN_EXTENDED_CLASSIC_LEVELS,
+        SOKOBAN_EXTENDED_ICE_LEVELS,
+        SOKOBAN_LEVELS,
+        SOKOBAN_MODE_CLASSIC_15,
+        SOKOBAN_MODE_ICE_15,
+        SokobanGame,
+    )
+
+    game = SokobanGame(variant="extended", hold_confirm_ms=400)
+    assert game.variant == GAME_VARIANT_EXTENDED
+    assert game.in_internal_menu is True
+    opts = game.get_internal_menu_options()
+    assert [o.id for o in opts] == [SOKOBAN_MODE_CLASSIC_15, SOKOBAN_MODE_ICE_15]
+
+    # 1) Elegir Clásico Extendido (15 niveles sin hielo) manteniendo A
+    game.handle_event(GameEvent("press", "A"))
+    game.update(0.45)
+    assert game.in_internal_menu is False
+    assert game.mode == SOKOBAN_MODE_CLASSIC_15
+    assert len(game.levels) == 15
+    assert game.levels[:10] == SOKOBAN_LEVELS
+    assert game.levels == SOKOBAN_EXTENDED_CLASSIC_LEVELS
+    assert all("I" not in row for lvl in game.levels for row in lvl)
+    assert game.session_metadata["mode"] == SOKOBAN_MODE_CLASSIC_15
+    assert game.session_metadata["ice_enabled"] is False
+
+    # Guarda de liberación de A tras cerrar menú: mantener A sin soltar no reinicia el nivel
+    assert game.move_player("Arriba") is True
+    pos_after_move = game.player
+    game.handle_event(GameEvent("press", "A"))
+    game.set_hold_state("A", 600, hold_confirm_ms=400)
+    game.update(0.60)
+    assert game.player == pos_after_move
+    game.handle_event(GameEvent("release", "A"))
+
+    # Completar nivel 1 -> avanza a nivel 2, actualiza score, best_session_score y max_level_reached
+    game.restart_current_level()
+    assert game.move_player("Derecha") is True
+    assert game.level_index == 1
+    assert game.levels_completed == 1
+    assert game.score == 100
+    assert game.best_session_score == 100
+    assert game.max_level_reached == 2
+    assert game.session_metadata["max_level_reached"] == 2
+    assert game.session_metadata["score"] == 100
+    assert game.session_metadata["best_session_score"] == 100
+
+    # Reiniciar nivel 2 manteniendo A durante hold_confirm_ms preserva progreso y best_session_score
+    lvl2_start = game.player
+    assert game.move_player("Arriba") is True
+    assert game.player != lvl2_start
+    game.handle_event(GameEvent("press", "A"))
+    game.update(0.20)  # < 400 ms -> aún no reinicia
+    assert game.player != lvl2_start
+    assert game._restart_hold_progress > 0.0
+    # Dibujar barra de progreso de reinicio sin errores
+    img_hold = QImage(640, 480, QImage.Format_ARGB32)
+    p_hold = QPainter(img_hold)
+    game.draw(p_hold, 640, 480)
+    p_hold.end()
+    game.update(0.25)  # 450 ms >= 400 ms -> reinicia nivel 2 sin perder progreso
+    assert game.player == lvl2_start
+    assert game.level_index == 1
+    assert game.levels_completed == 1
+    assert game.score == 100
+    assert game.best_session_score == 100
+    game.handle_event(GameEvent("release", "A"))
+
+    # Reinicio rápido de nivel actual con R y Espacio (también preserva progreso)
+    assert game.move_player("Arriba") is True
+    game.handle_event(GameEvent("press", "R"))
+    assert game.player == lvl2_start
+    assert game.levels_completed == 1
+    assert game.best_session_score == 100
+
+    assert game.move_player("Arriba") is True
+    game.handle_event(GameEvent("press", "Espacio"))
+    assert game.player == lvl2_start
+    assert game.levels_completed == 1
+    assert game.best_session_score == 100
+
+    # 2) Desde pausa -> Cambiar modo / tamaño -> Desafío de Hielo (15 niveles)
+    game.handle_event(GameEvent("press", "Start"))
+    game.handle_event(GameEvent("release", "Start"))
+    assert game.is_pause_menu_active() is True
+    game.handle_event(GameEvent("press", "Abajo"))  # 0 -> 1 (change_mode)
+    game.handle_event(GameEvent("release", "Abajo"))
+    game.handle_event(GameEvent("press", "Espacio"))
+    game.handle_event(GameEvent("release", "Espacio"))
+    assert game.in_internal_menu is True
+    assert game.get_active_menu_index() == 0
+
+    game.handle_event(GameEvent("press", "Abajo"))  # 0 -> 1 (ice_15)
+    game.handle_event(GameEvent("release", "Abajo"))
+    game.handle_event(GameEvent("press", "Enter"))
+    assert game.in_internal_menu is False
+    assert game.mode == SOKOBAN_MODE_ICE_15
+    assert game.levels == SOKOBAN_EXTENDED_ICE_LEVELS
+    assert len(game.levels) == 15
+    assert game.session_metadata["mode"] == SOKOBAN_MODE_ICE_15
+    assert game.session_metadata["ice_enabled"] is True
+    assert game.best_session_score == 100
+
+    # Niveles 1–10 sin hielo; niveles 11–15 con hielo e idénticos al quitar 'I'
+    for idx in range(10):
+        assert all("I" not in row for row in game.levels[idx])
+    for idx in range(10, 15):
+        assert any("I" in row for row in game.levels[idx])
+        stripped = tuple(row.replace("I", " ") for row in game.levels[idx])
+        assert stripped == SOKOBAN_EXTENDED_CLASSIC_LEVELS[idx]
+
+    # Renderizado de nivel con hielo (nivel 11) sin errores
+    game.level_index = 10
+    game._load_level(10)
+    assert len(game.ice) > 0
+    img_ice = QImage(640, 480, QImage.Format_ARGB32)
+    p_ice = QPainter(img_ice)
+    game.draw(p_ice, 640, 480)
+    p_ice.end()
+
+    # 3) Verificación determinista de mecánica de baldosa de hielo (jugador y caja)
+    ice_probe = SokobanGame(
+        levels=(
+            (
+                "#########",
+                "#@ II   #",
+                "#$ II . #",
+                "#  II#  #",
+                "#  $$   #",
+                "#########",
+            ),
+        ),
+        variant="extended",
+    )
+    # Jugador entra a hielo (3,1)->(4,1) y se detiene sobre suelo firme (5,1)
+    assert ice_probe.move_player("Derecha") is True  # (1,1) -> (2,1) firme
+    assert ice_probe.player == (2, 1)
+    assert ice_probe.move_player("Derecha") is True  # entra a (3,1) 'I' -> desliza hasta (5,1) firme
+    assert ice_probe.player == (5, 1)
+
+    # Jugador empuja caja hacia hielo: la caja desliza hasta detenerse en suelo firme
+    # y el jugador permanece en la casilla desde donde empujó
+    ice_push = SokobanGame(
+        levels=(
+            (
+                "##########",
+                "# @$III .#",
+                "#  $III# #",
+                "##########",
+            ),
+        ),
+        variant="extended",
+    )
+    assert ice_push.player == (2, 1)
+    assert (3, 1) in ice_push.boxes
+    assert ice_push.move_player("Derecha") is True
+    assert (7, 1) in ice_push.boxes  # deslizó por (4,1),(5,1),(6,1) y paró en suelo firme (7,1)
+    assert ice_push.player == (2, 1)  # jugador permanece en la casilla desde donde empujó
+
+    # Caja empujada hacia hielo frente a un muro se detiene justo antes del muro (6,2)
+    ice_push.player = (2, 2)
+    assert ice_push.move_player("Derecha") is True
+    assert (6, 2) in ice_push.boxes  # justo antes del muro '#' en (7,2)
+    assert ice_push.player == (2, 2)
+
+
+def test_sokoban_extended_all_15_levels_solvable_by_bfs_classic_and_ice():
+    from games.sokoban import (
+        SOKOBAN_MODE_CLASSIC_15,
+        SOKOBAN_MODE_ICE_15,
+        SokobanGame,
+    )
+
+    for mode in (SOKOBAN_MODE_CLASSIC_15, SOKOBAN_MODE_ICE_15):
+        game = SokobanGame(variant="extended")
+        game.close_internal_menu()
+        game.set_mode(mode)
+        game.reset()
+        assert len(game.levels) == 15
+
+        for idx, raw_level in enumerate(game.levels):
+            solution = _solve_sokoban_bfs(raw_level)
+            assert solution is not None and len(solution) > 0, (
+                f"Nivel {idx + 1} sin solución BFS en modo {mode}"
+            )
+            if mode == SOKOBAN_MODE_ICE_15 and idx >= 10:
+                assert any("I" in row for row in raw_level)
+
+            # Reproducir la solución BFS directamente sobre SokobanGame para validar el motor
+            game.level_index = idx
+            game.levels_completed = idx
+            game.game_over = False
+            game._load_level(idx)
+            for step_dir in solution:
+                assert game.move_player(step_dir) is True, (
+                    f"Movimiento inválido '{step_dir}' en nivel {idx + 1} ({mode})"
+                )
+
+            assert game.levels_completed == idx + 1
+            if idx < 14:
+                assert game.level_index == idx + 1
+                assert game.game_over is False
+            else:
+                assert game.game_over is True
+
