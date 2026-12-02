@@ -370,6 +370,7 @@ La v2 especificaba **"KNN de 1 vecino"** como clasificador. **Eso estaba mal**: 
 - **R10.15 `[C]`** Con dos o tres gestos simultáneos, sus indicadores **se muestran uno al lado del otro, máximo tres**. (§22.6)
 - **R10.16 `[C]`** Los indicadores **no cambian de color**: la indicación es aparición y desaparición. (§22.6)
 - **R10.17 `[C]`** Con el juego **pausado**, los gestos **no ejecutan acciones, excepto el gesto de despausar**, presente en **todos** los controles (ver A3.1). (§22.6)
+  - *Nota de actualización y trazabilidad (ver F.8):* En la variante inicial **`Estándar` (`standard`)** —modo fijo de evaluación congelado con pruebas unitarias— `R10.17` aplica de forma estricta. **Excepción documentada:** únicamente cuando `variant == "extended"`, el menú interno y el menú de pausa de 3 opciones admiten navegación facial por flanco (`↑`/`↓` con enfriamiento mínimo de `400 ms`) y confirmación mantenida configurable (`R7.17`), con guarda de liberación de `A` y confirmación doble en *Reiniciar partida*.
 - **R10.18 `[C]`** En pausa, **ocultar los indicadores** es preferible si resulta sencillo; si complica, **pueden seguir apareciendo**. Subordinado a viabilidad técnica. (§22.6)
 - **R10.19 `[C]`** Al dejar de detectar el rostro, **se liberan inmediatamente todas las entradas activas** para evitar botones presionados. (§25.4)
 - **R10.20 `[C]`** La vista de cámara es **local**: **no se almacenan fotografías ni se transmite la imagen facial a un servidor**. (§22.3)
@@ -782,7 +783,7 @@ Reglas de implementación:
 | D-21 | **Licencia concreta del proyecto** | R1.11 | **RESUELTO**: **MIT** |
 | D-22 | Dónde vive el **backend de cuentas** y su modelo de datos | §11, §24.6 | **RESUELTO**: **Supabase** (PostgreSQL + Auth + `supabase-py`), con tabla `active_sessions` para la sesión única y **RLS** por `user_id` (R2.26–R2.29) |
 | D-23 | **Alcance del minijuego de plataformas** | F.5 | **RESUELTO: FUERA DE ALCANCE** — descartado para no complicar el prototipo. No se reabre sin decisión expresa |
-| D-24 | **Reglas de la variante de tres en raya** | F.6.1 | **RESUELTO**: 3×3 clásico, por turnos contra CPU básica, gana quien alinee 3, cursor ↑↓←→ y `A` mantenida 600 ms. La CPU debe ser **simple, no Minimax**, para no contaminar la medición de gestos |
+| D-24 | **Reglas de la variante de tres en raya** | F.6.1, F.8 | **RESUELTO**: 3×3 clásico, por turnos contra CPU básica, gana quien alinee 3, cursor ↑↓←→ y `A` mantenida 600 ms. La CPU debe ser **simple, no Minimax**, para no contaminar la medición de gestos. *Nota de actualización (trazabilidad):* esta regla permanece congelada en la variante inicial **`Estándar` (`standard`)** (`Triqui` Nivel 1 simple con pruebas unitarias); únicamente en **`Extendido` (`extended`)** se ofrecen 3 niveles y **Minimax 85 %** existe solo como Nivel 3 opcional (ver F.8) |
 | D-25 | **Límites del plan gratuito de Supabase** | R2.30 | **RESUELTO**: en desarrollo el SMTP por defecto basta; para la ronda de evaluación, configurar **Resend o Brevo** en *Settings → Auth → SMTP* (5 min) |
 | D-26 | **Ratificar el control del prototipo de 6 entradas** | A3.2, C-08 | **RESUELTO y ratificado** (18-nov) |
 | D-27 | **Actualización del Registro Maestro** | §17 | **CERRADO**: parche **aplicado el 18-nov-2026** por orden expresa del usuario. Cambios en §2, §8, §9, §13.x, §14, §16, §20/§21, §22.2, §23.4 + nuevas §27 y §28. Ver **PARTE G** para el detalle |
@@ -908,6 +909,17 @@ Tu arcade en Pygame (Snake + Tres en Raya) **sirve de base**: cumple el contrato
 ## F.7 Juegos de consola que NO caben en el control de 4 direcciones
 
 Asteroids, Breakout, Space Invaders, Missile Command, Pac-Man, Tetris, Minesweeper y los de plataformas con botón de correr/disparar **requieren una entrada de acción** que no es una dirección. **No** se pueden añadir al control cuadrado, pero **sí** a los controles de 8 entradas de las consolas, donde ya existe `A`/`Start`.
+
+## F.8 Variantes de minijuegos (`Estándar` vs. `Extendido`) y trazabilidad `[Actualización]`
+
+- **Variantes `Estándar` (`standard`) vs. `Extendido` (`extended`):** Toda sesión inicia siempre en `"standard"`, que constituye el modo fijo de evaluación congelado con pruebas unitarias (`Triqui` Nivel 1 simple conforme a `D-24` y cumplimiento estricto de `R10.17` en pausa). Las partidas y récords se persisten separados por `(juego, variante)` tanto en JSON (`scores.json`, actualización de `F.3.2`) como en SQLite/PostgreSQL mediante la columna `variant`.
+- **Excepción documentada en minijuegos extendidos (`R10.17`, `R7.17`):** Únicamente cuando `variant == "extended"`, el menú interno y el menú de pausa de 3 opciones permiten navegación facial por flanco (`↑`/`↓` con enfriamiento mínimo de `400 ms`) y confirmación mantenida configurable (`R7.17`), incorporando guarda de liberación de `A` y confirmación doble en *Reiniciar partida*.
+- **Minijuegos extendidos y verificación BFS:**
+  - **`Snake`:** 3 tamaños de tablero y manzana dorada temporal.
+  - **`Triqui`:** 3 niveles de dificultad; Minimax 85 % únicamente como Nivel 3 opcional en modo extendido (sin alterar el modo `standard` ni `D-24`).
+  - **`Pong`:** 3 modos de juego con parachoques deterministas.
+  - **`2048`:** tableros `4×4` y `5×5`, función deshacer hasta 3 veces y modo infinito.
+  - **`Sokoban`:** 15 niveles originales con modo hielo en los niveles 11–15, todos verificados mediante búsqueda en anchura (**BFS**).
 
 
 # PARTE G — PARCHE PENDIENTE DEL REGISTRO MAESTRO
