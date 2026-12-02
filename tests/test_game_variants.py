@@ -1244,3 +1244,446 @@ def test_snake_extended_persists_peak_session_score_after_loss_restart_and_close
         )
     finally:
         _close_window(win, qapp)
+
+
+# ---------------------------------------------------------------------------
+# 10. Variantes Estándar vs. Extendido en Triqui, Pong y 2048
+# ---------------------------------------------------------------------------
+
+
+def test_tictactoe_standard_preserved_and_extended_three_levels(qapp):
+    import random
+    from PySide6.QtGui import QImage, QPainter
+    from games.base import GameEvent
+    from games.tictactoe import (
+        DIFFICULTY_BEGINNER,
+        DIFFICULTY_INTERMEDIATE,
+        DIFFICULTY_MASTER,
+        TicTacToeGame,
+    )
+
+    # --- Variante Estándar: sin menú previo, pausa simple y CPU básica ---
+    g_std = TicTacToeGame(variant="standard", rng=random.Random(123))
+    assert g_std.variant == GAME_VARIANT_STANDARD
+    assert g_std.in_internal_menu is False
+    assert g_std.get_internal_menu_options() == ()
+    g_std.handle_event(GameEvent("press", "Start"))
+    assert g_std.paused is True
+    assert g_std.is_pause_menu_active() is False
+    g_std.handle_event(GameEvent("press", "Start"))
+    assert g_std.paused is False
+
+    # En estándar, la CPU básica es aleatoria (no bloquea sistemáticamente amenazas de 2 en línea)
+    non_blocking_found = False
+    for seed in range(25):
+        g_probe = TicTacToeGame(variant="standard", rng=random.Random(seed))
+        g_probe.board = [
+            ["X", "X", ""],
+            ["O", "", ""],
+            ["", "", ""],
+        ]
+        g_probe.turn = "O"
+        g_probe._cpu_timer_s = 0.0
+        g_probe.update(0.05)
+        if g_probe.board[0][2] != "O":
+            non_blocking_found = True
+            break
+    assert non_blocking_found is True
+
+    # --- Variante Extendido: menú de 3 niveles + pausa navegable + metadatos ---
+    g_ext = TicTacToeGame(
+        variant="extended", hold_confirm_ms=400, rng=random.Random(42)
+    )
+    assert g_ext.variant == GAME_VARIANT_EXTENDED
+    assert g_ext.in_internal_menu is True
+    opts = g_ext.get_internal_menu_options()
+    assert [o.id for o in opts] == [
+        DIFFICULTY_BEGINNER,
+        DIFFICULTY_INTERMEDIATE,
+        DIFFICULTY_MASTER,
+    ]
+
+    # Elegir Nivel 2 — Intermedio mediante navegación ↑/↓ + Enter
+    g_ext.handle_event(GameEvent("press", "Abajo"))
+    g_ext.handle_event(GameEvent("release", "Abajo"))
+    assert g_ext.get_active_menu_index() == 1
+    g_ext.handle_event(GameEvent("press", "Enter"))
+    assert g_ext.in_internal_menu is False
+    assert g_ext.difficulty == DIFFICULTY_INTERMEDIATE
+    assert g_ext.session_metadata["difficulty"] == DIFFICULTY_INTERMEDIATE
+    assert g_ext.session_metadata["mode"] == "level_2_intermediate"
+
+    # Nivel 2 bloquea amenaza directa de 2 en línea de X
+    g_ext.board = [
+        ["X", "X", ""],
+        ["O", "", ""],
+        ["", "", ""],
+    ]
+    g_ext.turn = "O"
+    g_ext._cpu_timer_s = 0.0
+    g_ext.update(0.05)
+    assert g_ext.board[0][2] == "O"
+
+    # Nivel 2 prioriza completar jugada ganadora evidente de O
+    g_ext.new_round()
+    g_ext.board = [
+        ["X", "X", ""],
+        ["O", "O", ""],
+        ["", "", ""],
+    ]
+    g_ext.turn = "O"
+    g_ext._cpu_timer_s = 0.0
+    g_ext.update(0.05)
+    assert g_ext.board[1][2] == "O"
+    assert g_ext.winner == "O"
+
+    # Desde pausa -> Cambiar modo / tamaño -> Nivel 3 Maestro (85 %) manteniendo A
+    g_ext.new_round()
+    g_ext.handle_event(GameEvent("press", "Start"))
+    g_ext.handle_event(GameEvent("release", "Start"))
+    assert g_ext.is_pause_menu_active() is True
+    g_ext.handle_event(GameEvent("press", "Abajo"))  # 0 -> 1 (change_mode)
+    g_ext.handle_event(GameEvent("release", "Abajo"))
+    g_ext.handle_event(GameEvent("press", "A"))
+    g_ext.update(0.45)
+    g_ext.handle_event(GameEvent("release", "A"))
+    assert g_ext.in_internal_menu is True
+    assert g_ext.get_active_menu_index() == 1  # estaba en Intermedio
+    g_ext.handle_event(GameEvent("press", "Abajo"))  # 1 -> 2 (Maestro)
+    g_ext.handle_event(GameEvent("release", "Abajo"))
+    g_ext.handle_event(GameEvent("press", "A"))
+    g_ext.update(0.45)
+    g_ext.handle_event(GameEvent("release", "A"))
+    assert g_ext.in_internal_menu is False
+    assert g_ext.difficulty == DIFFICULTY_MASTER
+    assert g_ext.session_metadata["difficulty"] == DIFFICULTY_MASTER
+    assert g_ext.session_metadata["mode"] == "level_3_master"
+
+    # Verificar distribución ~85 % óptima / ~15 % segunda mejor en Maestro
+    optimal_hits = 0
+    second_hits = 0
+    trials = 200
+    for seed in range(trials):
+        g_m = TicTacToeGame(variant="extended", rng=random.Random(1000 + seed))
+        g_m.close_internal_menu()
+        g_m.set_difficulty(DIFFICULTY_MASTER)
+        # O puede ganar inmediatamente en (0, 2); (2, 0) bloquea a X (segunda mejor)
+        g_m.board = [
+            ["O", "O", ""],
+            ["X", "X", "O"],
+            ["", "", "X"],
+        ]
+        g_m.turn = "O"
+        g_m._cpu_timer_s = 0.0
+        g_m.update(0.05)
+        if g_m.board[0][2] == "O":
+            optimal_hits += 1
+        elif g_m.board[2][0] == "O" or g_m.board[2][1] == "O":
+            second_hits += 1
+    assert optimal_hits + second_hits == trials
+    assert 145 <= optimal_hits <= 190
+    assert 10 <= second_hits <= 55
+
+    # Renderizado sin errores en ambas variantes
+    for g in (g_std, g_ext):
+        img = QImage(640, 480, QImage.Format_ARGB32)
+        painter = QPainter(img)
+        g.draw(painter, 640, 480)
+        painter.end()
+
+
+def test_pong_standard_preserved_and_extended_three_modes(qapp):
+    import random
+    from PySide6.QtGui import QImage, QPainter
+    from games.base import GameEvent
+    from games.pong import (
+        PONG_MODE_CHALLENGE,
+        PONG_MODE_NORMAL,
+        PONG_MODE_RELAXED,
+        PongGame,
+    )
+
+    # --- Variante Estándar: velocidades, cancha y reglas base sin menú ---
+    p_std = PongGame(variant="standard", rng=random.Random(5))
+    assert p_std.variant == GAME_VARIANT_STANDARD
+    assert p_std.in_internal_menu is False
+    assert p_std.get_internal_menu_options() == ()
+    assert p_std.paddle_h == pytest.approx(0.22)
+    assert p_std.ball_serve_speed == pytest.approx(0.54)
+    assert p_std.bumpers == []
+    p_std.launch_ball()
+    p_std.update(0.04)
+    assert p_std.ball_trail == []
+    assert p_std.particles == []
+
+    # --- Variante Extendido: menú de 3 modos, bumpers, estela, partículas y best_session_score ---
+    p_ext = PongGame(variant="extended", hold_confirm_ms=400, rng=random.Random(7))
+    assert p_ext.in_internal_menu is True
+    opts = p_ext.get_internal_menu_options()
+    assert [o.id for o in opts] == [
+        PONG_MODE_RELAXED,
+        PONG_MODE_NORMAL,
+        PONG_MODE_CHALLENGE,
+    ]
+
+    # 1) Modo Relajado (índice 0): pelota más lenta y paleta más amplia
+    p_ext.handle_event(GameEvent("press", "Enter"))
+    assert p_ext.in_internal_menu is False
+    assert p_ext.mode == PONG_MODE_RELAXED
+    assert p_ext.session_metadata["mode"] == PONG_MODE_RELAXED
+    assert p_ext.paddle_h > p_std.paddle_h
+    assert p_ext.ball_serve_speed < p_std.ball_serve_speed
+    assert p_ext.bumpers == []
+
+    # 2) Cambiar a Normal desde pausa
+    p_ext.handle_event(GameEvent("press", "Start"))
+    p_ext.handle_event(GameEvent("release", "Start"))
+    p_ext.handle_event(GameEvent("press", "Abajo"))  # change_mode
+    p_ext.handle_event(GameEvent("release", "Abajo"))
+    p_ext.handle_event(GameEvent("press", "Espacio"))
+    p_ext.handle_event(GameEvent("release", "Espacio"))
+    assert p_ext.in_internal_menu is True
+    p_ext.handle_event(GameEvent("press", "Abajo"))  # 0 -> 1 (normal)
+    p_ext.handle_event(GameEvent("release", "Abajo"))
+    p_ext.handle_event(GameEvent("press", "Enter"))
+    assert p_ext.mode == PONG_MODE_NORMAL
+    assert p_ext.session_metadata["mode"] == PONG_MODE_NORMAL
+    assert p_ext.paddle_h == pytest.approx(p_std.paddle_h)
+    assert p_ext.ball_serve_speed == pytest.approx(p_std.ball_serve_speed)
+    assert p_ext.bumpers == []
+
+    # 3) Modo Desafío: 2 parachoques centrales con rebote predecible y puntos extra al anotar
+    p_ext.set_mode(PONG_MODE_CHALLENGE)
+    p_ext.reset()
+    assert p_ext.session_metadata["mode"] == PONG_MODE_CHALLENGE
+    assert len(p_ext.bumpers) == 2
+
+    # Verificar rebote determinista (misma trayectoria repetible sin ángulos aleatorios)
+    b0 = p_ext.bumpers[0]
+    p_det1 = PongGame(variant="extended", rng=random.Random(1))
+    p_det1.close_internal_menu()
+    p_det1.set_mode(PONG_MODE_CHALLENGE)
+    p_det1.reset()
+    p_det2 = PongGame(variant="extended", rng=random.Random(999))
+    p_det2.close_internal_menu()
+    p_det2.set_mode(PONG_MODE_CHALLENGE)
+    p_det2.reset()
+    for p_d in (p_det1, p_det2):
+        p_d.waiting_serve = False
+        p_d.ball_x = b0.x - (b0.radius + p_d.ball_radius) + 0.005
+        p_d.ball_y = b0.y - 0.015
+        p_d.ball_vx = 0.50
+        p_d.ball_vy = 0.15
+        p_d.update(0.02)
+    assert p_det1.ball_vx == pytest.approx(p_det2.ball_vx)
+    assert p_det1.ball_vy == pytest.approx(p_det2.ball_vy)
+    assert p_det1.bumper_hits == 1
+    assert p_det1._pending_bumper_bonus == p_det1.bumper_bonus_points
+    assert len(p_det1.ball_trail) >= 1
+
+    # Anotar después de golpear el parachoques suma puntos base (10) + bono extra y genera partículas
+    p_det1.ball_x = 1.03
+    p_det1.ball_y = 0.45
+    p_det1.ball_vx = 0.50
+    p_det1.update(0.01)
+    assert p_det1.player_score == 1
+    assert p_det1.score == 10 + p_det1.bumper_bonus_points
+    assert p_det1.best_session_score == p_det1.score
+    assert len(p_det1.particles) > 0
+
+    # Reiniciar conserva best_session_score
+    peak = p_det1.best_session_score
+    p_det1.reset()
+    assert p_det1.score == 0
+    assert p_det1.best_session_score == peak
+
+    # Renderizado sin errores (estándar y extendido con bumpers, estela y partículas)
+    p_det1.waiting_serve = False
+    p_det1.ball_trail = [(0.42, 0.42), (0.45, 0.44)]
+    p_det1._spawn_particles(0.5, 0.5, "#38BDF8", count=10)
+    for g in (p_std, p_det1):
+        img = QImage(640, 480, QImage.Format_ARGB32)
+        painter = QPainter(img)
+        g.draw(painter, 640, 480)
+        painter.end()
+
+
+def test_game_2048_standard_preserved_and_extended_5x5_undo_infinite(qapp):
+    import random
+    from PySide6.QtGui import QImage, QPainter
+    from games.base import GameEvent
+    from games.game_2048 import (
+        SIZE_CLASSIC_4X4,
+        SIZE_WIDE_5X5,
+        VICTORY_CONTINUE_INFINITE,
+        VICTORY_FINISH_MATCH,
+        Game2048,
+    )
+
+    # --- Variante Estándar: 4×4, sin menú, sin deshacer y sin modo infinito ---
+    g_std = Game2048(variant="standard", rng=random.Random(10))
+    assert g_std.variant == GAME_VARIANT_STANDARD
+    assert g_std.size == 4
+    assert g_std.in_internal_menu is False
+    assert g_std.get_internal_menu_options() == ()
+    assert g_std.max_undos == 0
+    assert g_std.undos_remaining == 0
+
+    g_std.grid = [
+        [2, 2, 0, 0],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+    ]
+    assert g_std.move("Izquierda") is True
+    snap_after = [row[:] for row in g_std.grid]
+    assert g_std.undo() is False
+    g_std.handle_event(GameEvent("press", "U"))
+    g_std.handle_event(GameEvent("press", "Backspace"))
+    g_std.handle_event(GameEvent("press", "A"))
+    g_std.update(0.8)
+    assert g_std.grid == snap_after
+
+    # Al llegar a 2048 en estándar no abre tarjeta de modo infinito
+    g_std.grid = [
+        [1024, 1024, 0, 0],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+    ]
+    assert g_std.move("Izquierda") is True
+    assert g_std.won is True
+    assert g_std.in_internal_menu is False
+
+    # --- Variante Extendido: menú 4×4 / 5×5, deshacer (máx. 3), pulso y modo infinito ---
+    g_ext = Game2048(variant="extended", hold_confirm_ms=400, rng=random.Random(21))
+    assert g_ext.in_internal_menu is True
+    size_opts = g_ext.get_internal_menu_options()
+    assert [o.id for o in size_opts] == [SIZE_CLASSIC_4X4, SIZE_WIDE_5X5]
+
+    # Seleccionar Amplio (5×5) manteniendo A (y mantener A tras salir para probar guarda)
+    g_ext.handle_event(GameEvent("press", "Abajo"))  # 0 -> 1 (5x5)
+    g_ext.handle_event(GameEvent("release", "Abajo"))
+    g_ext.handle_event(GameEvent("press", "A"))
+    g_ext.update(0.45)
+    assert g_ext.in_internal_menu is False
+    assert g_ext.size == 5
+    assert len(g_ext.grid) == 5 and len(g_ext.grid[0]) == 5
+    assert g_ext.undos_remaining == 3
+    assert g_ext.session_metadata["board_size"] == "5x5"
+    assert g_ext.session_metadata["size"] == 5
+
+    # Preparar jugada y verificar guarda de liberación de A tras cerrar menú
+    g_ext.grid = [
+        [2, 2, 0, 0, 0],
+        [4, 4, 0, 0, 0],
+        [8, 8, 0, 0, 0],
+        [16, 16, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+    ]
+    g_ext.score = 0
+    assert g_ext.move("Izquierda") is True
+    assert len(g_ext._merge_pulses) > 0  # pulso visual al fusionar
+    after_move1 = [row[:] for row in g_ext.grid]
+    # A sigue mantenida desde el menú -> NO debe deshacer hasta soltarla
+    g_ext.handle_event(GameEvent("press", "A"))
+    g_ext.set_hold_state("A", 600, hold_confirm_ms=400)
+    g_ext.update(0.60)
+    assert g_ext.grid == after_move1
+    assert g_ext.undos_remaining == 3
+    assert g_ext._merge_pulses == {}  # el pulso ya decayó
+
+    # Soltar A y volver a mantener A -> Deshacer #1
+    g_ext.handle_event(GameEvent("release", "A"))
+    g_ext.handle_event(GameEvent("press", "A"))
+    g_ext.update(0.20)
+    assert g_ext.undos_remaining == 3  # aún no cumple hold_confirm_ms
+    g_ext.update(0.25)
+    assert g_ext.undos_remaining == 2
+    assert g_ext.grid[0][0] == 2 and g_ext.grid[0][1] == 2
+    g_ext.handle_event(GameEvent("release", "A"))
+
+    # Deshacer #2 con tecla U y Deshacer #3 con Backspace; 4.º intento bloqueado
+    assert g_ext.move("Izquierda") is True
+    g_ext.handle_event(GameEvent("press", "U"))
+    assert g_ext.undos_remaining == 1
+
+    assert g_ext.move("Izquierda") is True
+    g_ext.handle_event(GameEvent("press", "Backspace"))
+    assert g_ext.undos_remaining == 0
+
+    assert g_ext.move("Izquierda") is True
+    grid_no_undo = [row[:] for row in g_ext.grid]
+    assert g_ext.undo() is False
+    g_ext.handle_event(GameEvent("press", "U"))
+    assert g_ext.grid == grid_no_undo
+    assert g_ext.undos_remaining == 0
+
+    # Modo infinito: formar 2048 muestra tarjeta de victoria navegable
+    g_ext.grid = [
+        [1024, 1024, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+    ]
+    assert g_ext.move("Izquierda") is True
+    assert g_ext.won is True
+    assert g_ext.in_internal_menu is True
+    assert g_ext.victory_prompt_active is True
+    vic_opts = g_ext.get_internal_menu_options()
+    assert [o.id for o in vic_opts] == [VICTORY_CONTINUE_INFINITE, VICTORY_FINISH_MATCH]
+    assert g_ext.session_metadata["max_tile"] >= 2048
+    assert g_ext.best_session_score >= 2048
+
+    # Dibujar tarjeta de victoria sin errores
+    img_v = QImage(640, 480, QImage.Format_ARGB32)
+    p_v = QPainter(img_v)
+    g_ext.draw(p_v, 640, 480)
+    p_v.end()
+
+    # Elegir "Continuar hacia 4096+" y formar 4096 sin interrupciones
+    g_ext.handle_event(GameEvent("press", "Enter"))
+    assert g_ext.in_internal_menu is False
+    assert g_ext.infinite_mode is True
+    assert g_ext.game_over is False
+
+    g_ext.grid = [
+        [2048, 2048, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+    ]
+    assert g_ext.move("Izquierda") is True
+    assert g_ext.max_tile >= 4096
+    assert g_ext.session_metadata["max_tile"] >= 4096
+    assert g_ext.in_internal_menu is False
+    assert g_ext.game_over is False
+    peak_2048 = g_ext.best_session_score
+    assert peak_2048 >= 6144
+
+    # Opción "Terminar partida" al llegar a 2048 finaliza y conserva best_session_score al reiniciar
+    g_ext.reset()
+    assert g_ext.best_session_score == peak_2048
+    g_ext.grid = [
+        [1024, 1024, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+    ]
+    g_ext.move("Izquierda")
+    assert g_ext.victory_prompt_active is True
+    g_ext.handle_event(GameEvent("press", "Abajo"))  # 0 -> 1 (finish_match)
+    g_ext.handle_event(GameEvent("release", "Abajo"))
+    g_ext.handle_event(GameEvent("press", "Enter"))
+    assert g_ext.game_over is True
+    assert g_ext.in_internal_menu is False
+
+    # Renderizado final en estándar y extendido (5×5)
+    for g in (g_std, g_ext):
+        img = QImage(640, 480, QImage.Format_ARGB32)
+        painter = QPainter(img)
+        g.draw(painter, 640, 480)
+        painter.end()
